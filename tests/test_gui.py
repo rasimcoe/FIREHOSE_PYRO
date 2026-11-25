@@ -524,26 +524,27 @@ def test_xpa_display_with_fake_runner(tmp_path):
     import numpy as np
     r = FakeRunner()
     d = D.XPADisplay(runner=r, tmpdir=str(tmp_path))
+    t = D.DS9_TARGET
     assert d.available()
     img = np.arange(12, dtype=float).reshape(3, 4)
     d.show_image(img, title="test", limits=(0, 10), mode=None, new_frame=True)
     cmds = [c for c, _, _ in r.calls]
-    assert ["xpaset", "-p", "ds9", "frame", "new"] in cmds
-    load = [c for c in cmds if c[:4] == ["xpaset", "-p", "ds9", "fits"]][0]
+    assert ["xpaset", "-p", t, "frame", "new"] in cmds
+    load = [c for c in cmds if c[:4] == ["xpaset", "-p", t, D.LOAD_CMD]][0]
     from astropy.io import fits
     assert fits.getdata(load[4]).shape == (3, 4)                  # numpy order preserved on disk
-    assert ["xpaset", "-p", "ds9", "scale", "limits", "0", "10"] in cmds
+    assert ["xpaset", "-p", t, "scale", "limits", "0", "10"] in cmds
     assert all(env == "local" for _, _, env in r.calls)          # XPA_METHOD=local
     left = np.full((2, 100), 10.0)
     right = np.full((2, 100), 20.0)
     d.show_orders(img, left, right)
     cmd, data, _ = r.calls[-1]
-    assert cmd == ["xpaset", "ds9", "regions"]
+    assert cmd == ["xpaset", t, "regions"]
     text = data.decode()
-    assert text.count("polygon(") == 2 and "11.00,1.00" in text and "21.00,100.00" in text
-    assert ["xpaset", "-p", "ds9", "regions", "delete", "all"] in [c for c, _, _ in r.calls]
+    assert text.count("segment(") == 4 and "11.00,1.00" in text and "21.00,100.00" in text
+    assert ["xpaset", "-p", t, "regions", "delete", "all"] in [c for c, _, _ in r.calls]
     d.lock_crosshair()
-    assert r.calls[-1][0] == ["xpaset", "-p", "ds9", "lock", "crosshair", "image"]
+    assert r.calls[-2][0] == ["xpaset", "-p", t, "lock", "crosshair", "image"]
     assert not D.XPADisplay(runner=FakeRunner("no")).available()
 
 
@@ -554,7 +555,7 @@ def test_null_display_and_factory():
     d.flat_chk("display", {"image": np.zeros((4, 4)), "min": 0.9, "max": 1.1, "title": "pixel flat"})
     d.flat_chk("illum_fit", {})
     assert len(d.log) == 1 and d.log[0].info["limits"] == (0.9, 1.1)
-    assert isinstance(D.make_display("ds9"), D.XPADisplay)
+    assert isinstance(D.make_display("ds9", launch=False), D.XPADisplay)
 
 
 def test_point_regions():

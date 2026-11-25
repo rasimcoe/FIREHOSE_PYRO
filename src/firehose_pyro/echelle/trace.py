@@ -386,8 +386,10 @@ def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 12
     """Port of ``Flat/fire_traceorders.pro`` (``fire_traceorders``, ``/CRUDE`` path).
 
     ``image``: processed (and median-filtered) trace flat, numpy ``(ny, nx)``.
-    ``edit_edges(fsum, xleft, xright) -> (xleft, xright)``: optional hook replacing
-    the ``/INTER`` editing; also called when automatic edge finding fails.
+    ``edit_edges(fsum, xleft, xright, image=image, row=ycen) -> (xleft, xright)``: optional
+    hook replacing the ``/INTER`` editing (IDL ``f_splot`` of ``fsum`` with the left, then the
+    right edge seeds); ``xleft``/``xright`` are None when automatic finding failed. ``image``
+    is the trace image and ``row`` the reference row of ``fsum`` (for an image display).
     ``chk(image, left_edges, right_edges)``: optional display hook (IDL ``/CHK``).
     ``check_orders``: match the traces to the archived wavelength map
     (:func:`firehose_pyro.echelle.drift.match_archive`) and raise
@@ -412,9 +414,11 @@ def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 12
         xleft, xright = found[0], found[1]
     ok = xleft is not None and xleft.size == norders and xright.size == norders
     if edit_edges is not None:
-        xleft, xright = edit_edges(fsum, xleft, xright)
-        xleft, xright = np.asarray(xleft, dtype=np.float64), np.asarray(xright, dtype=np.float64)
-        ok = xleft.size == norders and xright.size == norders
+        xleft, xright = edit_edges(fsum, xleft, xright, image=image, row=(y1 + y2) / 2.0)
+        ok = xleft is not None and xright is not None
+        if ok:
+            xleft, xright = np.atleast_1d(np.asarray(xleft, np.float64)), np.atleast_1d(np.asarray(xright, np.float64))
+            ok = xleft.size == norders and xright.size == norders
     if not ok:
         n_l = 0 if xleft is None else xleft.size
         n_r = 0 if xright is None else xright.size

@@ -44,6 +44,7 @@ markers = [
     "legacy: needs a checkout of the legacy IDL FIREHOSE repo (env FIREHOSE_LEGACY_DIR)",
     "golden: needs golden IDL reference bundles (env FIREHOSE_GOLDEN)",
     "slow: long end-to-end runs (env FIREHOSE_SLOW=1)",
+    "ds9: drives a real SAOImage ds9 over XPA (skipped unless ds9 and xpaaccess are found)",
 ]
 filterwarnings = ["ignore::UserWarning:scipy.io"]
 

@@ -245,6 +245,27 @@ def test_bright_and_box_rad_modes(env, monkeypatch):
     assert br.shape == (21,) and np.all(br == 6.0)
 
 
+def test_extract_chk_callback(env, monkeypatch):
+    """fire_echextobj CHK=chkext: sky-subtracted and residual images to the callback (not for box_rad runs)."""
+    ext = SimpleNamespace(sciimg=np.full((2, 2), 10.0), skyimage=np.full((2, 2), 4.0),
+                          objimage=np.full((2, 2), 5.0), modelivar=np.full((2, 2), 4.0), objstr="o")
+    monkeypatch.setattr(P.X, "fire_echextobj", lambda *a, **k: (env.calls["extract"].append(k), ext)[1])
+    monkeypatch.setattr(P, "read_orders", lambda path: (np.array([[0, 31], [30, 0]], np.int16),
+                                                        SimpleNamespace(left="L", right="R")))
+    seen = []
+    cb = P.PipelineCallbacks(extract_chk=lambda s, r, o: seen.append((s, r, o)))
+    P.FirePipe(FireStruct([_sci(30, tfiles="")]), env.red, rawdir=env.raw, prefs=P.PipelinePrefs(chkext=1),
+               callbacks=cb).run()
+    assert len(seen) == 1
+    s, r, o = seen[0]
+    np.testing.assert_allclose(s, [[0, 6], [6, 0]])
+    np.testing.assert_allclose(r, [[0, 2], [2, 0]])            # (10-4-5)*sqrt(4), order mask applied
+    assert o == "o"
+    P.FirePipe(FireStruct([_sci(31, tfiles="")]), env.red, rawdir=env.raw, prefs=P.PipelinePrefs(chkext=0),
+               callbacks=cb).run()
+    assert len(seen) == 1                                      # chkext = 0: no display
+
+
 def test_box_rad_below_one_pixel(env, monkeypatch):
     monkeypatch.setattr(P.FO, "fire_findobj", lambda *a, **k: SimpleNamespace(objstr="o", box_rad=0.5, prof_img=None))
     _, pipe = _pipe(env, [_sci(30, tfiles="")])

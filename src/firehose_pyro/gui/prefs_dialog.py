@@ -13,7 +13,9 @@ passed them to ``fire_pipe``::
 
 Notes (IDL behaviour; see docs/GUI_MAP.md):
 
-* ``extverb`` has no widget in IDL and is never set (``chkext`` is always 0 there).
+* ``extverb`` has no widget in IDL and is never set (``chkext`` is always 0 there). The port adds
+  a "User interaction" row (Automated / Inspect Results) to the Spectral Extraction frame so the
+  ``fire_echextobj`` CHK display (sky-subtracted and residual images in ds9) can be switched on.
 * The two "Verbosity" combo boxes (``arcverb``, ``findverb``) have no case in
   ``fire_pipe_setprefs_event`` and are not passed to ``fire_pipe``, so in IDL they do nothing.
   Here they set the log level of the wavelength-calibration and object-finding loggers
@@ -50,6 +52,7 @@ SKY_OPTIONS = ["Derive from sci frame", "Use separate file"]
 SKY_RESET_OPTIONS = ["No", "Yes"]
 FIND_OPTIONS = ["Automated", "Inspect Results", "Interactive/User Fit", "Interpolation Table", "Reference Star"]
 EXT_OPTIONS = ["Optimal (Faint objs)", "Boxcar (Bright objs)"]
+EXTCHK_OPTIONS = ["Automated", "Inspect Results"]
 
 ARC_LOGGERS = ("firehose_pyro.echelle.wavecal", "firehose_pyro.echelle.arcfit")
 FIND_LOGGERS = ("firehose_pyro.echelle.findobj",)
@@ -130,6 +133,9 @@ class PrefsDialog(QDialog):
         self.findverb = self._row(lay, "Verbosity:          ", VERB_OPTIONS, "findverb")
         lay = _framed(top, "Spectral Extraction")
         self.ext = self._row(lay, "Extraction Method:  ", EXT_OPTIONS, "extmode")
+        self.extchk = self._row(lay, "User interaction:   ", EXTCHK_OPTIONS, "extverb")   # not in IDL (chkext)
+        self.extchk.setToolTip("Show the sky-subtracted and residual images in ds9 after each science extraction "
+                               "(fire_echextobj CHK; no widget in IDL)")
         lay = _framed(top, "Overwrite existing extractions (slow)?")
         self.clobber = QCheckBox("Clobber")
         self.clobber.setToolTip("Delete files.")

@@ -28,7 +28,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prefs", help="TOML file of pipeline preferences (keys of PipelinePrefs)")
     p.add_argument("--idl2019", action="store_true", help="port options that reproduce the Jan 2019 IDL reduction")
     p.add_argument("--display", choices=("auto", "ds9", "none"), default="auto",
-                   help="image display: ds9 via XPA, none (headless), or auto (ds9 if the XPA tools are installed)")
+                   help="image display: ds9 via XPA, none (headless), or auto (ds9 if ds9 and the XPA tools are "
+                        "found)")
+    p.add_argument("--ds9", help="ds9 executable (default: $FIREHOSE_DS9, PATH, SAOImageDS9.app)")
+    p.add_argument("--xpa-dir", help="directory of xpaset/xpaget/xpaaccess (default: $FIREHOSE_XPA_DIR, PATH, "
+                                     "the Python environment, Homebrew/conda)")
     p.add_argument("--debug", action="store_true", help="debug logging in the terminal")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
@@ -51,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("FIREHOSE")
     redux = args.redux and os.path.abspath(args.redux).rstrip("/") + "/"
     raw = args.raw and os.path.abspath(args.raw).rstrip("/") + "/"
-    win = FirehoseWindow(rawdir=raw, reduxdir=redux, display=make_display(args.display), base_prefs=base,
+    win = FirehoseWindow(rawdir=raw, reduxdir=redux, display=make_display(args.display, xpa_dir=args.xpa_dir, ds9=args.ds9), base_prefs=base,
                          strctname=args.struct)
     if args.load:
         win.on_load_struct()
