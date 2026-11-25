@@ -6,7 +6,8 @@ from scipy.special import erfc
 
 from firehose_pyro.echelle import _extract_numerics as xn
 from firehose_pyro.echelle import extract as ex
-from firehose_pyro.echelle._objstr_io import OBJSTRCT_COLUMNS, ObjTable, read_objstr, write_objstr
+from firehose_pyro.echelle import objstruct
+from firehose_pyro.echelle._objstr_io import ObjRow, read_objstr, write_objstr
 from firehose_pyro.echelle.localsky import long_extract_optimal
 from firehose_pyro.echelle.profile import fire_gprofile, long_findfwhm
 
@@ -160,18 +161,14 @@ def test_output_wave_grid():
 
 
 def test_objstr_roundtrip(tmp_path):
-    t = ObjTable()
-    for name, fmt in OBJSTRCT_COLUMNS:
-        if fmt == "A":
-            t[name] = np.array(["a"] * 2)
-            continue
-        n = fmt.rstrip("JIDE")
-        dt = {"J": np.int32, "I": np.int16, "D": np.float64, "E": np.float32}[fmt[-1]]
-        t[name] = np.zeros((2, int(n)) if n else 2, dtype=dt)
+    t = objstruct.empty(2)
     t["FX"][1, 5] = 3.5
     hdr = fits.Header({"OBJECT": "test", "HELIO": "1.0"})
     write_objstr(t, tmp_path / "Obj.fits", header=hdr)
     back = read_objstr(tmp_path / "Obj.fits")
-    assert list(back) == [n for n, _ in OBJSTRCT_COLUMNS]
     assert back["FX"][1, 5] == 3.5
     assert fits.getheader(tmp_path / "Obj.fits", 1)["OBJECT"] == "test"
+    r = ObjRow(back, 1)
+    r["XPOS"][:] = 7.0
+    r["FWHM"] = 2.5
+    assert back["XPOS"][1, 0] == 7.0 and back["FWHM"][1] == 2.5

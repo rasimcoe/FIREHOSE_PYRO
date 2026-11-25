@@ -14,7 +14,7 @@ Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) and its live callees
 Inputs/outputs (numpy ``[y, x]``; y = spectral row = IDL second index):
 ``sciimg``, ``sciivar``, ``skyimage`` (global sky model), ``piximg``, ``waveimg``
 (linear Angstrom, i.e. ``10**ArcImg``), the order trace set, and the object
-structure from ``fire_findobj`` (:class:`~firehose_pyro.echelle._objstr_io.ObjTable`).
+structure from ``fire_findobj`` (:mod:`firehose_pyro.echelle.objstruct` structured array).
 Outputs: the updated object structure (``Obj_####.fits``: one row per order with
 ``WAVE/FX/VAR/NOVAR/SKY/SIG`` on a fixed log-lambda grid of 3000 pixels of 12.5 km/s,
 and ``BOX_*`` for boxcar) and the 8 images of ``Final/f####.fits.gz``:
@@ -58,7 +58,7 @@ from firehose_pyro.echelle._extract_numerics import (
     interpol_linear,
 )
 from firehose_pyro.echelle._idl_numerics import _spl_init, _spl_interp
-from firehose_pyro.echelle._objstr_io import ObjTable, read_objstr, write_objstr
+from firehose_pyro.echelle._objstr_io import ObjRow, read_objstr, write_objstr
 from firehose_pyro.echelle.localsky import fire_localskysub
 from firehose_pyro.echelle.ordermask import ordermask as fire_ordermask
 from firehose_pyro.echelle.ordermask import slits2mask
@@ -282,8 +282,7 @@ def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, 
     fnovar_den = (msk * P2).astype(F32)
     fnovar_num = (msk * P2 * novar).astype(F32)
     sopt_num = (msk * P2 * sky).astype(F32)
-    # the golden Obj files hold float32-rounded optimal wavelengths (boxcar ones are double): IDL's grid was float
-    newwv = (10.0 ** (crval1 + np.arange(npix) * cdelt)).astype(F32).astype(np.float64)
+    newwv = 10.0 ** (crval1 + np.arange(npix) * cdelt)
     gdpix = np.flatnonzero((msk * P).T.ravel() > 0)
     rb = {name: x_rebin2dspec(wv, arr, newwv, gdpix=gdpix)[0]
           for name, arr in (("f_num", fopt_num), ("f_den", fopt_den), ("s_num", sopt_num), ("v_num", fvar_num),
@@ -477,7 +476,7 @@ def slits2x(tset_slits: tuple[TraceSet, TraceSet], tol_edg: float = 3.0) -> tupl
 # ---------------------------------------------------------------------------
 @dataclass
 class ExtractResult:
-    objstr: ObjTable
+    objstr: np.ndarray
     sciimg: np.ndarray
     sciivar: np.ndarray
     skyimage: np.ndarray
@@ -544,7 +543,7 @@ def _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg, 
     return med_sn2, float(F32(c[2]) * F32(2.35))
 
 
-def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slits, objstr: ObjTable,
+def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slits, objstr: np.ndarray,
                    std: bool = False, box_rad=None, helio_corr: bool = True, helio_kms: float | None = None,
                    helio_mode: str = "correct",
                    ave_fwhm: float | None = None, archive_shift="auto", orders=None,
@@ -586,7 +585,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     max_hwidth = np.max(slit_r - slit_l, axis=1).astype(F32)
     omask = fire_ordermask(tset_slits, fsr=True, archive_shift=archive_shift)
     ximg, edgmask = slits2x(tset_slits, tol_edg=3)
-    nobj = objstr.nrow // NORD
+    nobj = len(objstr) // NORD
     if nobj != 1:
         raise NotImplementedError("fire_echextobj: only one object per order is supported (IDL stops too)")
     alpha = ["a", "b", "c", "d", "e", "f"][:nobj]
@@ -621,7 +620,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
             objstr["OBJID"][sci1] = iobj + 1
             objstr["SLITID"][sci1] = 31 - qq
             med, fw = _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg,
-                                   objstr.row(sci1), qq, sn_box_rad[qq], lslite)
+                                   ObjRow(objstr, sci1), qq, sn_box_rad[qq], lslite)
             if med is None:
                 ordr_s2n[qq, iobj] = med_prev
                 continue
@@ -651,7 +650,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
         objstr["FWHM"][sci1] = F32(box_rad[0] / 2.0 * 2.35)      # IDL: stale index sci1 (see module doc)
         pstruct = None
         if not boxcar:
-            r = objstr.row(ordind[0])
+            r = ObjRow(objstr, int(ordind[0]))
             pstruct = fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, r, thismask,
                                        slit_l[qq], slit_r[qq], edgmask, objimage, modelivar, outmask, bsp=0.7,
                                        box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss)
@@ -705,7 +704,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                 objstr["EXP"][sci2] = exptime
         order_done.append(qq)
     for name in ("IMG_FIL", "ARC_FIL", "UT"):
-        if name in objstr and objstr[name][0] == "":
+        if name in objstr.dtype.names and objstr[name][0] == "":
             objstr[name][0] = " "
     return ExtractResult(objstr, sciimg, sciivar, skyimage, piximg, modelivar, objimage, outmask, prof_img, hdr,
                          helio, ordr_s2n, ordr_fwhm, measured, order_done)
@@ -756,7 +755,7 @@ def read_final(path) -> dict[str, np.ndarray]:
     return out
 
 
-def objstr_for_extraction(idl_obj: ObjTable, aper=(10.0, 10.0)) -> ObjTable:
+def objstr_for_extraction(idl_obj: np.ndarray, aper=(10.0, 10.0)) -> np.ndarray:
     """Recover the ``fire_findobj`` object structure from an IDL ``Obj_####.fits`` written *after* extraction.
 
     Resets what ``fire_echextobj`` overwrites: ``XPOS <- TRACE`` (findobj sets
@@ -768,7 +767,7 @@ def objstr_for_extraction(idl_obj: ObjTable, aper=(10.0, 10.0)) -> ObjTable:
     t["XPOS"][:] = t["TRACE"]
     t["APER"][:] = np.asarray(aper, dtype=F32)
     for name in ("WAVE", "FX", "VAR", "NOVAR", "SKY", "SKY_CTS", "SIG", "BOX_WV", "BOX_FX", "BOX_VAR"):
-        if name in t:
+        if name in t.dtype.names:
             t[name][:] = 0
     return t
 
