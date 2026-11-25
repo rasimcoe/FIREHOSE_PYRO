@@ -22,6 +22,10 @@ review time is spent on science judgment, not on catching mechanical errors.**
 6. **Cite the legacy source.** Each ported function's docstring names the IDL routine(s) and file it came from, e.g. `Port of Extract/fire_skymodel.pro (fire_skymodel)`.
 7. Packaged data is accessed through `firehose_pyro.paths.data_path()`, never by relative paths or `FIRE_DIR`.
 
+8. **Owner questions go in `docs/PUNCHLIST.md`.** Anything that needs the owner's judgment or outside
+   information (instrument facts, IDL-bug fixes, scientific choices): add a row, pick the IDL-matching
+   behavior as the current choice, and keep going.
+
 ## How to port a stage
 1. Read the IDL routine and its callees in the legacy repo (`FIREHOSE_LEGACY_DIR`). For idlutils/xidl calls, use the mapping in the plan (§1) and `pypeit_adapter.py`.
 2. Write the Python port with unit tests on synthetic data.
