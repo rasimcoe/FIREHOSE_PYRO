@@ -271,7 +271,7 @@ def test_qt_key_and_mouse_events(viewer):
     assert v.nsmooth2 == 0 and "2nd" in v.message   # lower case reached the viewer as 's'
     QTest.keyClick(v.canvas, "H")
     assert v.help_box is not None and v.help_box.isVisible()
-    assert "x_splot" in v.help_box.text()
+    assert "x_splot" in v.help_edit.toPlainText()
     v.help_box.close()
     v.key("w")
     v.draw_now()
@@ -428,3 +428,70 @@ def test_golden_tellspec_and_overlay(app):
     win.viewer.draw_now()
     assert np.isfinite(win.viewer.l_tel.get_xdata()).sum() > 3000
     win.close()
+
+
+# ------------------------------------------------------------------ main window integration
+@pytest.fixture
+def mwin(app, tmp_path):
+    from firehose_pyro.gui import main_window as MW
+    w = MW.FirehoseWindow(rawdir=str(tmp_path) + "/", reduxdir=str(tmp_path) + "/")
+    yield w
+    for s in w.spectrum_windows:
+        s.close()
+    w.jobs.wait(10000)
+    w.close()
+    w.deleteLater()
+
+
+def _write_fspec(path: Path, n=400):
+    hdr = fits.Header({"CRVAL1": 4.0, "CDELT1": 1e-5, "CRPIX1": 1, "DC-FLAG": 1, "OBJECT": "QSO"})
+    fits.PrimaryHDU(np.ones(n, np.float32), hdr).writeto(path)
+
+
+def test_main_window_quicklook_and_combine_view(mwin, tmp_path):
+    from firehose_pyro.gui import main_window as MW
+    assert mwin.spectrum_viewer_hook is MW.default_spectrum_viewer
+    (tmp_path / "FSpec").mkdir()
+    f = tmp_path / "FSpec" / "QSO_F.fits"
+    _write_fspec(f)
+    mwin.qlfile.setText(str(f))
+    mwin.on_go_ql()                                      # a 1D product: plotted
+    assert len(mwin.spectrum_windows) == 1
+    assert mwin.spectrum_windows[0].viewer.data.path == str(f)
+    raw = tmp_path / "fire_0001.fits"
+    fits.PrimaryHDU(np.zeros((16, 16), np.float32)).writeto(raw)
+    mwin.qlfile.setText(str(raw))
+    mwin.on_go_ql()                                      # a raw frame: IDL message
+    assert "Quick look not yet implemented" in mwin.console.toPlainText()
+    assert len(mwin.spectrum_windows) == 1
+    from PyQt6.QtWidgets import QListWidgetItem
+    mwin.on_combine_view(QListWidgetItem("GAL"))
+    assert "GAL has not been combined yet" in mwin.console.toPlainText()
+    mwin.on_combine_view(QListWidgetItem("QSO"))
+    assert len(mwin.spectrum_windows) == 2
+
+
+def test_main_window_shows_combine_results(mwin, tmp_path):
+    from types import SimpleNamespace
+    f = tmp_path / "QSO_F.fits"
+    _write_fspec(f)
+    mwin.show_combined([SimpleNamespace(outfile=f), SimpleNamespace(outfile=None)])
+    assert len(mwin.spectrum_windows) == 1
+    mwin.spectrum_viewer_hook = lambda src, **kw: (_ for _ in ()).throw(ValueError("boom"))
+    mwin.show_spectrum(str(f))
+    assert "cannot display" in mwin.console.toPlainText()
+
+
+@pytest.mark.golden
+def test_golden_main_window_view_objstr(mwin):
+    from firehose_pyro.gui import main_window as MW
+    red = _redux()
+    if red is None or not (red / "firestrct.fits").is_file():
+        pytest.skip("golden bundle not available (set FIREHOSE_GOLDEN)")
+    mwin.reduxdir.setText(str(red) + "/")
+    mwin.load_struct(str(red / "firestrct.fits"))
+    tel = MW.tellspec_for(mwin.fs, "Object/Obj_3050.fits", str(red))
+    assert tel is not None and tel.endswith("_tellspec.fits")
+    w = mwin.view_objstr("Obj_3050.fits")
+    assert w is not None and w.viewer.data.norders == 21
+    assert w.viewer.telluric is not None and w.viewer.telluric.path == tel

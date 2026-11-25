@@ -30,32 +30,29 @@ import os
 import sys
 from collections.abc import Callable
 
-import matplotlib
-
-matplotlib.use("QtAgg")
-
-import numpy as np  # noqa: E402
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
-from PyQt6.QtCore import QEventLoop, Qt, pyqtSignal  # noqa: E402
-from PyQt6.QtGui import QAction, QKeySequence  # noqa: E402
-from PyQt6.QtWidgets import (  # noqa: E402
+import numpy as np
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # embedded canvas; pyplot is not used
+from matplotlib.figure import Figure
+from PyQt6.QtCore import QEventLoop, Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QFontDatabase, QKeySequence
+from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from firehose_pyro.gui import spec_data as SD  # noqa: E402
+from firehose_pyro.gui import spec_data as SD
 
 HELP_TEXT = """\
 FIREHOSE spectrum viewer: key bindings (after xidl x_splot / x_specplot)
@@ -175,7 +172,8 @@ class SpectrumViewer(QWidget):
         self.message = ""
         self.last_stats: dict | None = None
         self.save_dialog: Callable[[], str] | None = None         # tests replace the file dialog
-        self.help_box: QMessageBox | None = None
+        self.help_box: QDialog | None = None
+        self.help_edit: QPlainTextEdit | None = None
         self._smooth_cache: dict = {}
         self._bg = None
         self.draw_count = 0
@@ -381,10 +379,8 @@ class SpectrumViewer(QWidget):
         spans = [SD.data_span(o) for o in (self.data.orders if self.overview else [self.current])]
         x0 = min(s[0] for s in spans)
         x1 = max(s[1] for s in spans)
-        ys = np.concatenate([o.flux[(o.wave >= x0) & (o.wave <= x1)]
-                             for o in (self.data.orders if self.overview else [self.current])])
         pad = (x1 - x0) * 0.01
-        lim = SD.robust_limits(ys) or (0.0, 1.0)
+        lim = self._ylimits(x0, x1) or (0.0, 1.0)
         self.svxymnx = [x0 - pad, lim[0], x1 + pad, lim[1]]
 
     def set_order(self, i: int) -> None:
@@ -462,20 +458,26 @@ class SpectrumViewer(QWidget):
                 self.xymnx[i] = float(v)
         self.redraw()
 
-    def _visible_flux(self, x0: float, x1: float) -> np.ndarray:
-        orders = self.data.orders if self.overview else [self.current]
-        ys = []
-        for i, o in enumerate(orders):
-            idx = i if self.overview else self.iorder
-            sl = SD.visible_slice(o.wave, x0, x1)
-            ys.append(self._flux(idx)[sl])
-        return np.concatenate(ys) if ys else np.array([])
+    def _ylimits(self, x0: float, x1: float) -> tuple[float, float] | None:
+        """Robust y range of the (smoothed) flux in [x0, x1]: current order, or all orders in overview.
+        Pixels with errors > 5x the median error (order edges, telluric gaps) are ignored."""
+        idxs = range(self.data.norders) if self.overview else [self.iorder]
+        ys, es = [], []
+        for i in idxs:
+            o = self.data.orders[i]
+            sel = (o.wave >= x0) & (o.wave <= x1)
+            ys.append(self._flux(i)[sel])
+            es.append(o.err[sel] if o.err is not None else np.full(sel.sum(), np.nan))
+        if not ys:
+            return None
+        e = np.concatenate(es)
+        return SD.robust_limits(np.concatenate(ys), err=e if np.isfinite(e).any() else None)
 
     def autoscale_y(self) -> None:
         """y limits from the visible flux (robust percentiles; IDL ``x_specpan`` used min/max)."""
         if self.data is None:
             return
-        lim = SD.robust_limits(self._visible_flux(self.xymnx[0], self.xymnx[2]))
+        lim = self._ylimits(self.xymnx[0], self.xymnx[2])
         if lim is not None:
             self.xymnx[1], self.xymnx[3] = lim
         self.redraw()
@@ -605,7 +607,7 @@ class SpectrumViewer(QWidget):
         right = sky + tel
         self.ax2.set_visible(bool(right))
         if right:
-            lim = SD.robust_limits(np.concatenate([p[1] for p in right]), 0.5, 99.9)
+            lim = SD.robust_limits(np.concatenate([p[1] for p in right]), 1.0, 99.0)
             if lim is not None:
                 self.ax2.set_ylim(min(lim[0], 0.0), lim[1])
             lab = [n for n, p in (("sky", sky), ("telluric", tel)) if p]
@@ -893,12 +895,23 @@ class SpectrumViewer(QWidget):
     def show_help(self) -> None:
         """'H' / '?': non-modal help (``x_helpwidg``)."""
         if self.help_box is None:
-            box = QMessageBox(self)
+            box = QDialog(self)
             box.setWindowTitle("Spectrum viewer keys")
-            box.setText("<pre>" + HELP_TEXT.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                        + "</pre>")
             box.setModal(False)
-            self.help_box = box
+            te = QPlainTextEdit(HELP_TEXT)
+            te.setReadOnly(True)
+            te.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+            te.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+            fm = te.fontMetrics()
+            lines = HELP_TEXT.splitlines()
+            te.setMinimumSize(fm.horizontalAdvance("M") * (max(map(len, lines)) + 4),
+                              min(fm.lineSpacing() * (len(lines) + 2), 900))
+            ok = QPushButton("Close")
+            ok.clicked.connect(box.close)
+            lay = QVBoxLayout(box)
+            lay.addWidget(te)
+            lay.addWidget(ok, 0, Qt.AlignmentFlag.AlignRight)
+            self.help_box, self.help_edit = box, te
         self.help_box.show()
         self.help_box.raise_()
 

@@ -121,6 +121,9 @@ def make_order(wave, flux, err=None, sky=None, label: str = "", number: int | No
     if e is not None:
         e = e[good]
         e = np.where(np.isfinite(e) & (e > 0), e, np.nan)
+        # FIREHOSE marks "no data" as flux 0 with error 0 (objstruct FLUX/SIG outside the telluric
+        # range) or flux = error = 1e-30 (FSpec gaps): show those pixels as gaps, not as a line at zero
+        flux = np.where((np.abs(flux) <= 1e-29) & np.isnan(e), np.nan, flux)
     if s is not None:
         s = s[good]
     if wave.size > 1 and np.any(np.diff(wave) < 0):
@@ -403,7 +406,7 @@ def smooth(y: np.ndarray, width: int) -> np.ndarray:
 def data_span(order: Order) -> tuple[float, float]:
     """Wavelength range of the pixels with finite, non-zero flux (FIREHOSE pads unfilled pixels with 0,
     e.g. objstruct ``FLUX`` outside the telluric-corrected range); the whole order if none."""
-    nz = np.flatnonzero(np.isfinite(order.flux) & (order.flux != 0))
+    nz = np.flatnonzero(np.isfinite(order.flux) & (np.abs(order.flux) > 1e-29))
     if nz.size < 2:
         return order.xrange
     return float(order.wave[nz[0]]), float(order.wave[nz[-1]])
@@ -444,9 +447,22 @@ def decimate(x: np.ndarray, y: np.ndarray, npix: int) -> tuple[np.ndarray, np.nd
     return xo, yo
 
 
-def robust_limits(y: np.ndarray, lo: float = 0.5, hi: float = 99.5, pad: float = 0.05) -> tuple[float, float] | None:
-    """y-range from the ``lo``-``hi`` percentiles of the finite values, padded by ``pad`` of the span."""
-    y = np.asarray(y)
+def robust_limits(y: np.ndarray, lo: float = 0.5, hi: float = 99.5, pad: float = 0.05,
+                  err: np.ndarray | None = None, errcut: float = 5.0) -> tuple[float, float] | None:
+    """y-range from the ``lo``-``hi`` percentiles of the finite values, padded by ``pad`` of the span.
+
+    With ``err``, pixels whose error exceeds ``errcut`` x the median error (order edges, telluric
+    gaps) are left out first, unless that would leave fewer than 20 pixels.
+    """
+    y = np.asarray(y, dtype=np.float64)
+    if err is not None and err.shape == y.shape:
+        e = np.asarray(err, dtype=np.float64)
+        ok = np.isfinite(e) & np.isfinite(y)
+        if ok.sum() > 20:
+            med = np.median(e[ok])
+            keep = ok & (e <= errcut * med)
+            if keep.sum() > 20:
+                y = y[keep]
     y = y[np.isfinite(y)]
     if y.size == 0:
         return None
