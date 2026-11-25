@@ -20,6 +20,8 @@ import numpy as np
 from astropy.io import fits
 
 from firehose_pyro.echelle import objstruct as OS
+from firehose_pyro.io.firestrct import read_firestrct
+from firehose_pyro.io.naming import fitnum
 
 C_KMS = 299792.458
 NORD = 21
@@ -101,3 +103,50 @@ def format_table(frame: str, stats: list[OrderStats]) -> str:
         lines.append(f"         {s.order:5d} {s.n:5d} {s.flux_ratio:9.4f} {s.sum_ratio:9.4f} {s.dz50:6.3f} "
                      f"{s.dz95:6.3f} {s.var_ratio:9.4f}  {dv}")
     return "\n".join(lines)
+
+
+def arc_map(fs) -> dict[str, str]:
+    """frame -> arc frame of its ArcImg (science: ARCIMGFITS; telluric: the science record's TARCIMG)."""
+    out = {}
+    for r in fs:
+        if r.exptype.strip().upper() != "SCIENCE":
+            continue
+        out[fitnum(r.fitsfile)] = fitnum(r.arcimgfits.replace("ArcImg", "fire_")) if r.arcimgfits else fitnum(
+            r.fitsfile)
+        tarcs = r.get("tarcs", donotcalc=True)
+        for t in r.get("tfiles", donotcalc=True):
+            if tarcs:
+                out.setdefault(fitnum(t), fitnum(tarcs[0]))
+    return out
+
+
+def report(ours: Path, idl: Path, frames=None) -> tuple[str, dict[str, list[OrderStats]]]:
+    from firehose_pyro.echelle.pipeline import _frame_set
+    from firehose_pyro.echelle.traceset import read_orders
+
+    omask, _ = read_orders(idl / "Flat" / "Orders_3010.fits")
+    fsfile = ours / "firestrct_out.fits"
+    arcs = arc_map(read_firestrct(str(fsfile if fsfile.is_file() else idl / "firestrct.fits")))
+    want = None if frames is None else _frame_set(frames)
+    lines, allstats = [], {}
+    for f in sorted((ours / "Object").glob("Obj_*.fits")):
+        fr = f.stem.split("_")[1]
+        if "_" in f.stem[4:] or (want is not None and int(fr) not in want):
+            continue
+        if not (idl / "Object" / f.name).is_file():
+            continue
+        st = compare_exposure(ours, idl, fr, arcs.get(fr, fr), omask)
+        allstats[fr] = st
+        lines.append(format_table(fr, st))
+    lines.append("")
+    lines.append("summary: frame  med|flux_ratio-1|  max|flux_ratio-1| (worst order)  med dz50  med dv50  "
+                 "max dv95 (km/s)")
+    for fr, st in allstats.items():
+        r = np.array([abs(s.flux_ratio - 1) for s in st])
+        k = int(np.nanargmax(r))
+        dv50 = [s.dv50 for s in st if s.dv50 is not None]
+        dv95 = [s.dv95 for s in st if s.dv95 is not None]
+        lines.append(f"         {fr}  {np.nanmedian(r):10.4f}  {r[k]:10.4f} ({st[k].order:2d})  "
+                     f"{np.nanmedian([s.dz50 for s in st]):8.3f}  "
+                     f"{(np.median(dv50) if dv50 else np.nan):8.3f}  {(max(dv95) if dv95 else np.nan):8.3f}")
+    return "\n".join(lines), allstats

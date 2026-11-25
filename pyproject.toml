@@ -42,6 +42,7 @@ testpaths = ["tests"]
 markers = [
     "legacy: needs a checkout of the legacy IDL FIREHOSE repo (env FIREHOSE_LEGACY_DIR)",
     "golden: needs golden IDL reference bundles (env FIREHOSE_GOLDEN)",
+    "slow: long end-to-end runs (env FIREHOSE_SLOW=1)",
 ]
 filterwarnings = ["ignore::UserWarning:scipy.io"]
 
