@@ -21,7 +21,6 @@ review time is spent on science judgment, not on catching mechanical errors.**
 5. **Precision:** IDL defaults to float32. Compute in float64, but expect float32-level differences against golden data.
 6. **Cite the legacy source.** Each ported function's docstring names the IDL routine(s) and file it came from, e.g. `Port of Extract/fire_skymodel.pro (fire_skymodel)`.
 7. Packaged data is accessed through `firehose_pyro.paths.data_path()`, never by relative paths or `FIRE_DIR`.
-
 8. **Owner questions go in `docs/PUNCHLIST.md`.** Anything that needs the owner's judgment or outside
    information (instrument facts, IDL-bug fixes, scientific choices): add a row, pick the IDL-matching
    behavior as the current choice, and keep going.
