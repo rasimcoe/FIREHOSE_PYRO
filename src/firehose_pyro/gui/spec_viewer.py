@@ -663,6 +663,7 @@ class SpectrumViewer(QWidget):
 
     def save_figure(self, path: str) -> None:
         self.fig.savefig(path, dpi=120)
+        self.canvas.draw_idle()          # savefig rendered at another dpi: refresh the blit background
         self.say(f"Saved {path}")
 
     # ============================================================ cursor / readout
