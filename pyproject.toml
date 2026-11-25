@@ -19,6 +19,9 @@ dependencies = [
     "PyQt6>=6.6",
 ]
 
+[project.scripts]
+firehose-run = "firehose_pyro.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
 
