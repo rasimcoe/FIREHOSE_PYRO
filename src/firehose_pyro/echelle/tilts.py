@@ -18,9 +18,10 @@ echelle order 31 (``order = 31 - islit``).
 
 Legacy paths not ported: ``Flat/fire_makepix.pro`` (no callers; uses
 ``long_wavepix``) and ``fire_find_skylines`` (call commented out in
-``fire_wavepix``). The ``PIXIMG_IN`` and ``/THAR`` continuum-subtraction
-branches of ``fire_wavepix`` are not reachable from FIREHOSE's calls and are
-not ported (``/THAR`` raises ``NotImplementedError``).
+``fire_wavepix``). The ``PIXIMG_IN`` branch of ``fire_wavepix`` is not
+reachable from FIREHOSE's calls and is not ported. The ``/THAR`` branch (B-spline
+continuum subtraction in the two narrowest orders) *is* reached: ``fire_arc2``
+calls ``fire_makescipix(/ThAr)`` when the arc header has ``LAMP = ThAr``/``Ar``.
 
 IDL behaviour reproduced on purpose (flagged for the owner)
 ------------------------------------------------------------
@@ -224,8 +225,6 @@ def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: floa
     passed, so ``x_fndpeaks`` uses its own defaults). ``only_slits`` is 1-based.
     ``chk(stage, **info)`` is called with diagnostics in place of IDL's plots.
     """
-    if thar:
-        raise NotImplementedError("fire_wavepix /THAR continuum subtraction is not ported")
     del nsig, box_radius  # nsig only used in the PIXIMG_IN branch; box_radius fixed below
     box_radius = 5.0
     arc = np.asarray(arcimg, dtype=F32)
@@ -266,6 +265,18 @@ def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: floa
             rect[:, :676] = 0
         if islit == 1:
             rect[:, :313] = 0
+        if thar and ii >= nslit - 2:
+            # /THAR: subtract a B-spline continuum (80 breakpoints, upper 3 / lower 10 sigma) from
+            # each column of the two narrowest orders. (IDL also passes niters=5, which no routine
+            # downstream accepts; _EXTRA drops it silently.)
+            xfit = np.arange(ny_img, dtype=F32)
+            for js in range(ns):
+                nz = np.flatnonzero(rect[js] != 0)
+                if nz.size == 0:
+                    continue
+                cset, _, _ = idl.bspline_iterfit(xfit[nz], rect[js, nz], nbkpts=80, upper=3.0, lower=10.0)
+                if cset is not None:
+                    rect[js, nz] = (rect[js, nz] - idl.bspline_valu(xfit[nz], cset)).astype(F32)
         mid = ns // 2
         lo, hi = int(np.floor(mid - box_radius)), int(np.ceil(mid + box_radius))
         arc1d = _iterstat_median_cols(rect[lo:hi + 1, :].astype(np.float64))
