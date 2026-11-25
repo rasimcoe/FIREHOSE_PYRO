@@ -501,6 +501,10 @@ def superflat(filenames: Sequence[str], tset: TraceSet, piximg: np.ndarray, skyf
                                                  tweak and ifile == 0, chk, tweak_level)
         if ifile == 0:
             tweaks0, fits0 = tweaks, fits_
+        if chk is not None:     # IDL: xatv, thismask*image, min=0.9, max=1.1 (in-order, unmasked pixels)
+            thismask = (geom.ordermask > 0) & ~geom.edgmask
+            chk("display", {"image": (thismask * image).astype(np.float32), "min": 0.9, "max": 1.1,
+                            "title": f"fire_superflat: normalized flat {ifile + 1} of {nflat}"})
         imgs.append(image)
         illums.append(illum)
     if nflat > 1:

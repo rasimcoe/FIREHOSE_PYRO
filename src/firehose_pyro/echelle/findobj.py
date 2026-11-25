@@ -830,7 +830,9 @@ def fire_findobj(img_minsky: np.ndarray, sciivar: np.ndarray, waveimg: np.ndarra
     ``inter(img_minsky, waveimg, tset_slits, box_rad, title)`` returning a dict with either
     ``{'xx': (norders, ny), 'yy': (ny,), 'box_rad': ...}`` (boxcar apertures picked by hand) or
     ``{'prof_fit': f}`` where ``f(xfrac) -> profile`` is the user-fitted slit profile (IDL
-    ``prof_fitstr`` evaluated by ``x_calcfit``). ``chk`` (IDL ``CHK`` display) is called as
+    ``prof_fitstr`` evaluated by ``x_calcfit``). ``inter`` may return None ("use the automated
+    finder"; not in IDL, where quitting ``xatv_xy`` without marks left ``xx`` undefined and
+    crashed). ``chk`` (IDL ``CHK`` display) is called as
     ``chk(image_with_traces_marked, objstr)``. ``archive_shift``: ``'auto'`` or
     ``(columns, rows)`` for the ``fire_ordermask(/FSR)`` archive map (44, 0 for Jan 2019).
 
@@ -862,8 +864,8 @@ def fire_findobj(img_minsky: np.ndarray, sciivar: np.ndarray, waveimg: np.ndarra
     profimg = None
     fwhm_prof = None
     info = None
-    if inter is not None:
-        ans = inter(img_minsky, waveimg, tset_slits, box_rad, title)
+    ans = inter(img_minsky, waveimg, tset_slits, box_rad, title) if inter is not None else None
+    if ans is not None:
         objstruct = OS.long_obj_create(norders, slitid=1, ny=ny, hand_sub=False)
         objstruct["OBJID"] = 21 - np.arange(21)
         objstruct["SLITID"] = 1 + np.arange(21)

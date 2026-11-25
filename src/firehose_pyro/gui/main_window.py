@@ -186,8 +186,10 @@ class FirehoseWindow(QMainWindow):
         from firehose_pyro.gui.telluric_panels import TelluricInteractive  # panels load matplotlib lazily
         self.telluric_interactive_hook = TelluricInteractive(self, self.bridge)
         self.spectrum_viewer_hook: Callable | None = None
-        self.findobj_inter_hook: Callable | None = None
-        self.trace_edit_hook: Callable | None = None
+        # interactive apertures (xatv_xy) and slit-edge editing (fire_traceorders /INTER): ds9 + Qt dialogs
+        self.findobj_inter_hook: Callable | None = self.findobj_inter
+        self.trace_edit_hook: Callable | None = self.edit_edges
+        self._chk_muted: set[str] = set()
 
         self.setWindowTitle("FIREHOSE")
         self._build_menus()
@@ -218,6 +220,74 @@ class FirehoseWindow(QMainWindow):
     def prompt_continue(self, text: str) -> None:
         """IDL ``xatv, /block`` ("press q to continue") -> a Continue dialog (GUI thread)."""
         QMessageBox.information(self, "FIREHOSE", text)
+
+    def prompt_more(self, text: str) -> bool:
+        """Continue dialog for repeated displays (one per order/frame): False = "Stop showing these"."""
+        box = QMessageBox(QMessageBox.Icon.Information, "FIREHOSE", text, parent=self)
+        box.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
+        stop = box.addButton("Stop showing these", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is not stop
+
+    # ================================================================ ds9 display hooks (worker thread)
+    def _shows(self) -> bool:
+        return bool(getattr(self.display, "interactive", False)) or not isinstance(self.display, NullDisplay)
+
+    def _inspect(self, key: str, text: str, repeated: bool = False) -> None:
+        """After a display call on the worker: block on a Continue prompt (GUI thread), unless muted."""
+        if not self._shows() or key in self._chk_muted:
+            return
+        if repeated:
+            if not self.bridge.call(self.prompt_more, text):
+                self._chk_muted.add(key)
+        else:
+            self.bridge.call(self.prompt_continue, text)
+
+    def trace_chk(self, image, left, right) -> None:
+        """``fire_traceorders, /CHK``: trace image + edges in ds9."""
+        self.display.show_orders(image, left, right, title="fire_findslits: order traces")
+        self._inspect("trace", "Inspect the order traces in ds9, then press OK to continue.")
+
+    def flat_chk(self, event: str, payload: dict) -> None:
+        """``fire_makeflat``/``fire_superflat`` ``/CHK`` displays (flats at the IDL min/max)."""
+        if event != "display" or "flat" in self._chk_muted:
+            return
+        self.display.flat_chk(event, payload)
+        self._inspect("flat", f"Showing the {payload.get('title', 'flat')} in ds9 (min {payload.get('min')}, "
+                              f"max {payload.get('max')}).  Press Continue when done.", repeated=True)
+
+    def findobj_chk(self, image, objstr) -> None:
+        """``fire_findobj`` CHK (Inspect Results): sky-subtracted frame with traces/apertures."""
+        self.display.findobj_chk(image, objstr)
+        self._inspect("findobj", "Inspect the apertures in ds9, then press OK to continue.")
+
+    def tilts_chk(self, stage: str, **info) -> None:
+        """``fire_wavepix`` Inspect/Debug: rectified order with the traced arc lines, one per order."""
+        if "tilts" in self._chk_muted:
+            return
+        if self.display.tilts_chk(stage, **info):
+            self._inspect("tilts", f"Slit tilts of order {31 - int(info.get('islit', 0))}: arc lines (green fits, "
+                                   "red measured) on the rectified order in ds9.", repeated=True)
+
+    def extract_chk(self, skysub, resid, objstr) -> None:
+        """``fire_echextobj`` CHK: sky-subtracted image (frame 1) and residual image (frame 2)."""
+        if "extract" in self._chk_muted:
+            return
+        self.display.extract_chk(skysub, resid, objstr)
+        self._inspect("extract", "ds9 frame 1: sky-subtracted image (-50..200); frame 2: residual "
+                                 "(sci-sky-obj)*sqrt(ivar) (-6..6).  Press Continue when done.", repeated=True)
+
+    def findobj_inter(self, img, waveimg, tset_slits, box_rad, title, mode="xy"):
+        """``fire_findobj /INTER`` / ``PROF_TABINPUT`` (``xatv_xy``): see :mod:`firehose_pyro.gui.aperture_tool`."""
+        from firehose_pyro.gui.aperture_tool import make_findobj_inter
+        disp = self.display if self._shows() else None
+        return make_findobj_inter(disp, self, self.bridge)(img, waveimg, tset_slits, box_rad, title, mode)
+
+    def edit_edges(self, fsum, xleft, xright, image=None, row=None):
+        """``fire_traceorders /INTER``: see :mod:`firehose_pyro.gui.edge_editor`."""
+        from firehose_pyro.gui.edge_editor import make_edge_editor
+        disp = self.display if self._shows() else None
+        return make_edge_editor(disp, self, self.bridge)(fsum, xleft, xright, image=image, row=row)
 
     def ask_text(self, title: str, label: str, default: str = "") -> tuple[str, bool]:
         return QInputDialog.getText(self, title, label, text=default)
@@ -838,9 +908,9 @@ class FirehoseWindow(QMainWindow):
             return
         inter = self.traceinterbt.isChecked()
         if inter and self.trace_edit_hook is None:
-            log.warning("Interactive editing of slit boundaries is a Phase 6 tool (not available yet); "
-                        "tracing automatically.")
-        show = not isinstance(self.display, NullDisplay)
+            log.warning("No slit-edge editor installed; tracing automatically.")
+        show = self._shows()
+        self._chk_muted.clear()
         self.say("Tracing orders." + (" ds9 will show the result;  press OK to continue after inspecting the trace."
                                       if show else "") + str_time())
         from firehose_pyro.io.naming import Product, product_filename
@@ -857,12 +927,7 @@ class FirehoseWindow(QMainWindow):
                 from firehose_pyro.echelle.flat import combine_flats
                 image = combine_flats(files)[0]
             token.check()
-            chk = None
-            if show:
-                def chk(img, left, right):
-                    self.display.show_orders(img, left, right, title="fire_findslits: order traces")
-                    self.bridge.call(self.prompt_continue, "Inspect the order traces in ds9, then press OK to "
-                                     "continue.")
+            chk = self.trace_chk if show else None
             edit = self.trace_edit_hook if inter else None
             return findslits(files, orderfile=orderfile, ordr_str_file=ostrfile, image=image, clobber=True,
                              archive_shift=archive_shift, edit_edges=edit, chk=chk)
@@ -915,6 +980,8 @@ class FirehoseWindow(QMainWindow):
         redux, chk = self.redux_dir(), self.flatinterbt.isChecked()
         self.say("Generating Flat Field...this takes 5-10 minutes" + str_time())
         base = self.base_prefs
+        self._chk_muted.clear()
+        flat_chk = self.flat_chk if (chk and self._shows()) else None
 
         def work(token):
             from firehose_pyro.echelle.calibrate import calibrate_night
@@ -924,16 +991,18 @@ class FirehoseWindow(QMainWindow):
             return calibrate_night(FireStruct(), os.path.dirname(os.path.abspath(flats[0])), redux,
                                    traceflat=omsk[0], tilt_arc=arc[0], pixflats=flats, illumflats=illums,
                                    steps=("tilts", "flats"), orderfile=omsk[0], archive_shift=base.archive_shift,
-                                   tweak_level=base.tweak_level)
+                                   tweak_level=base.tweak_level, flat_chk=flat_chk)
 
         def done(res, el):
             self.say("...done generating Flat Field!" + str_time(el))
             for p in (res.piximgfile, res.pixflatfile, res.illumflatfile, res.orderfile):
                 if p is not None:
                     self.say("  wrote " + str(p))
-            if chk:
-                self.display.show_file(str(res.illumflatfile), title="illumination flat")
-                self.display.show_file(str(res.pixflatfile), title="pixel flat")
+            if chk and flat_chk is None:          # headless: record the products
+                for p, lim, t in ((res.illumflatfile, (0.5, 1.5), "illumination flat"),
+                                  (res.pixflatfile, (0.9, 1.1), "pixel flat")):
+                    if p is not None:
+                        self.display.show_file(str(p), title=t, limits=lim)
 
         self.run_job("fire_makeflat", work, done)
 
@@ -1071,12 +1140,7 @@ class FirehoseWindow(QMainWindow):
     def pipeline_callbacks(self, token) -> PipelineCallbacks:
         """GUI implementations of the pipeline hooks (run on the worker; prompts go to the GUI thread)."""
         from firehose_pyro.gui.dialogs import SkyMatchDialog
-        show = not isinstance(self.display, NullDisplay)
-
-        def findobj_chk(image, objstr):
-            self.display.show_image(image, title="fire_findobj: apertures")
-            if show:
-                self.bridge.call(self.prompt_continue, "Inspect the apertures in ds9, then press OK to continue.")
+        show = self._shows()
 
         def box_rad_fix(box_rad):
             val, ok = self.bridge.call(QInputDialog.getDouble, self, "box_rad",
@@ -1086,8 +1150,10 @@ class FirehoseWindow(QMainWindow):
         return PipelineCallbacks(
             status=lambda msg: token.check(),
             match_skies=lambda objs, skies: self.bridge.call(SkyMatchDialog.ask, objs, skies, self),
-            findobj_chk=findobj_chk,
-            findobj_inter=self.findobj_inter_hook,      # Phase 6: interactive aperture tool
+            findobj_chk=self.findobj_chk,
+            findobj_inter=self.findobj_inter_hook,      # aperture tool (ds9 + Qt profile dialog)
+            tilts_chk=self.tilts_chk if show else None,
+            extract_chk=self.extract_chk if show else None,
             box_rad_fix=box_rad_fix,
         )
 
@@ -1102,9 +1168,10 @@ class FirehoseWindow(QMainWindow):
             runtargs = [self.w_spec_target.item(i).text() for i in range(self.w_spec_target.count())]
         prefs = self.pipeline_prefs()
         if prefs.chkobj in (2, 3) and self.findobj_inter_hook is None:
-            log.warning("Interactive object finding is a Phase 6 tool (not available yet); using the automated finder.")
-        if prefs.chkwpix:
-            log.warning("Slit-tilt inspection plots are a Phase 6 tool (not available yet).")
+            log.warning("No interactive aperture tool installed; using the automated finder.")
+        if (prefs.chkwpix or prefs.chkext) and not self._shows():
+            log.warning("Slit-tilt and extraction displays need ds9 (firehose --display ds9).")
+        self._chk_muted.clear()
         self.gui_prefs.apply_verbosity()
         fs, redux, raw, fitsname = self.fs, self.redux_dir(), self.raw_dir() or None, self.strct_path()
         self.say("Running pipeline" + str_time() + ".  Go get lunch, this will take a while...")

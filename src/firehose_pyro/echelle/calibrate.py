@@ -182,7 +182,7 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
                     science: Sequence[str] | None = None, steps: Sequence[str] = STEPS,
                     archive_shift: int | str = ARCHIVE_SHIFT, tweak_level: float = F.TWEAK_LEVEL,
                     oh_from_struct: bool = False, orderfile: str | os.PathLike | None = None,
-                    chk: Callable | None = None) -> CalibResult:
+                    chk: Callable | None = None, flat_chk: Callable | None = None) -> CalibResult:
     """Calibrate one night from raw frames; products go to ``outdir/Flat`` and ``outdir/Arcs``.
 
     Parameters
@@ -202,6 +202,11 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
         from ``outdir`` (or ``orderfile`` for the Orders file).
     archive_shift, tweak_level, oh_from_struct
         See the module docstring (defaults: reference source; Jan 2019: ``'auto'``, 0.8, True).
+    chk
+        Slit-tilt check hook ``chk(stage, **info)`` for ``fire_makescipix``/``fire_wavepix``.
+    flat_chk
+        Flat check hook ``chk(event, payload)`` for ``fire_makeflat`` (IDL ``/CHK``: the
+        illumination and pixel flats and each pixel-flat frame are ``'display'`` events).
     """
     outdir = Path(outdir)
     (outdir / "Flat").mkdir(parents=True, exist_ok=True)
@@ -258,7 +263,7 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
             raise RuntimeError("flats need the pixel image (run the 'tilts' step)")
         log.info("calibrate: flats (%d pixel, %d illumination frames)", len(pixflats), len(illumflats))
         mf = F.makeflat(pixflats or None, illumflats or None, slits, piximg, archive_shift=ashift,
-                        tweak_level=tweak_level)
+                        tweak_level=tweak_level, chk=flat_chk)
         if mf.pixflat is not None:
             F.write_flat(res.pixflatfile, mf.pixflat, pixflats, overwrite=True)
         if mf.illumflat is not None:

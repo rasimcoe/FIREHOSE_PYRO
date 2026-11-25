@@ -208,6 +208,11 @@ class PipelineCallbacks:
     * ``box_rad_fix(box_rad) -> box_rad``: called when an interactive aperture is < 1 pix (IDL
       ``stop``-s and lets the user edit ``box_rad``); without it the exposure is skipped.
     * ``extract_progress(msg)``: ``fire_echextobj`` progress messages (default: log).
+    * ``extract_chk(skysub, resid, objstr)``: ``fire_echextobj, CHK=chkext`` display of a science
+      extraction when ``chkext`` > 0: ``skysub = (sciimg - skyimage) * (ordermask > 0)`` and the
+      residual ``resid = (sciimg - skyimage - objimage) * sqrt(modelivar) * (ordermask > 0)``
+      (IDL showed them at -50..200 and -6..6). As in IDL, not for the boxcar-with-profile branch
+      (its ``CHK`` is commented out) nor for tellurics.
     """
     status: Callable[[str], None] | None = None
     siren: Callable[[str], None] | None = None
@@ -217,10 +222,24 @@ class PipelineCallbacks:
     tilts_chk: Callable | None = None
     box_rad_fix: Callable | None = None
     extract_progress: Callable[[str], None] | None = None
+    extract_chk: Callable | None = None
 
 
 class SkipExposure(Exception):
     """An IDL ``fire_siren, "... Skipping this exposure"`` + ``continue``."""
+
+
+def extract_check_images(ext, ordermask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The two ``fire_echextobj`` CHK images (``Extract/fire_echextobj.pro``, end of routine).
+
+    ``(sciimg - skyimage) * (ordermask > 0)`` and the residual
+    ``(sciimg - skyimage - objimage) * sqrt(modelivar) * (ordermask > 0)``; ``ext`` is an
+    :class:`~firehose_pyro.echelle.extract.ExtractResult` (sky = the refined sky it returns).
+    """
+    inord = (np.asarray(ordermask) > 0).astype(np.float32)
+    skysub = (ext.sciimg - ext.skyimage) * inord
+    resid = (ext.sciimg - ext.skyimage - ext.objimage) * np.sqrt(np.maximum(ext.modelivar, 0)) * inord
+    return skysub.astype(np.float32), resid.astype(np.float32)
 
 
 @dataclass
@@ -661,6 +680,7 @@ class FirePipe:
         # ---- extraction
         kw = dict(helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
                   progress=self.cb.extract_progress)
+        chk_ext = bool(p.chkext) and self.cb.extract_chk is not None
         if p.bright:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
                                    std=True, **kw)
@@ -675,9 +695,12 @@ class FirePipe:
             self.box_rad = box_rad
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
                                    box_rad=box_rad, profile_input=found.prof_img, **kw)
+            chk_ext = False                          # IDL: CHK=chkext commented out in this call
         else:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
                                    **kw)
+        if chk_ext:
+            self.cb.extract_chk(*extract_check_images(ext, omask_fsr), ext.objstr)
         X.write_obj(ext, objstrfil)
         res.products["final"] = X.write_final(ext, outfil)
         self.status("    ...done extracting object")

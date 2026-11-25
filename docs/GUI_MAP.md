@@ -19,7 +19,9 @@ Package layout:
 | `gui/dialogs.py` | `SkyMatchDialog` (`fire_match_skies` GUI) |
 | `gui/log_console.py` | `LogConsole` (the "Output from FIREHOSE" pane), `QtLogHandler` (thread-safe logging → pane) |
 | `gui/worker.py` | `Job` (QThread), `JobManager`, `CancelToken`/`JobCancelled`, `GuiBridge` (GUI-thread calls) |
-| `gui/display.py` | `Display` interface, `NullDisplay` (headless), `XPADisplay` (ds9 via `xpaset`/`xpaget`) |
+| `gui/display.py` | `Display` interface, `NullDisplay` (headless), `XPADisplay` (ds9 via `xpaset`/`xpaget`), region builders/parser, program discovery, the `xatv` adapters |
+| `gui/aperture_tool.py` | `ApertureDialog` + helpers: interactive object apertures (`xatv_xy` for `fire_findobj /INTER`, `PROF_TABINPUT`) |
+| `gui/edge_editor.py` | `EdgeEditDialog` + helpers: slit-edge seed editing (`fire_traceorders /INTER`) |
 | `gui/help_text.py` | `fire_help` and preference help texts, verbatim |
 
 No Qt import exists outside `gui/` (CLAUDE.md rule 2).
@@ -80,8 +82,8 @@ in Qt the shortcuts live only on the menu actions (one key, one action).
 | IDL | Qt | Handler | Status |
 |---|---|---|---|
 | `Trace Flat` `WIDGET_TEXT(xsize=40, ysize=4, /scroll)` + Browse (`trace_pick`) | `QPlainTextEdit` (one file per line) + `QFileDialog` | `on_trace_pick` | wired |
-| Trace Orders (`go_trace`) | `QPushButton` | `on_go_trace` → `echelle.trace.findslits` (worker); several flats are combined with `echelle.flat.combine_flats` first; writes `Flat/Orders_N.fits`, `Flat/OStr_fire_N.fits`; with ds9 the traces are shown (`Display.show_orders`) and a Continue prompt replaces "press q" | wired |
-| Interactive (`trace_inter_tog`) | `QCheckBox` | passes `FirehoseWindow.trace_edit_hook` as `edit_edges` | stub (Phase 6 hook; warns and traces automatically) |
+| Trace Orders (`go_trace`) | `QPushButton` | `on_go_trace` → `echelle.trace.findslits` (worker); several flats are combined with `echelle.flat.combine_flats` first; writes `Flat/Orders_N.fits`, `Flat/OStr_fire_N.fits`; with ds9 the traces are shown (`FirehoseWindow.trace_chk` → `Display.show_orders`) and a Continue prompt replaces "press q" | wired |
+| Interactive (`trace_inter_tog`) | `QCheckBox` | passes `FirehoseWindow.trace_edit_hook` (= `edit_edges` → `EdgeEditDialog`) as `edit_edges` | wired (see "Interactive tools") |
 
 ## Flats tab
 
@@ -92,7 +94,7 @@ in Qt the shortcuts live only on the menu actions (one key, one action).
 | Slit Tilt File (40×1) + Browse (`pix_arc_pick`) | `QLineEdit` + `QFileDialog` | `on_pix_arc_pick` | wired |
 | Order Mask (40×1) + Browse (`omsk_pick`, filter `Orders*.fits` in `redux/Flat`) | same | `on_omsk_pick` | wired |
 | Make Flat Field (`go_flat`) | `QPushButton` | `on_go_flat` → `echelle.calibrate.calibrate_night(steps=('tilts','flats'), orderfile=<Order Mask>)` (worker): slit tilts (`fire_makescipix`), illumination flat with the Orders rewrite, pixel flat | wired |
-| Interactive (`flat_inter_tog`) | `QCheckBox` | shows the illumination and pixel flats in ds9 afterwards | wired (per-order plots: Phase 6) |
+| Interactive (`flat_inter_tog`) | `QCheckBox` | `calibrate_night(flat_chk=FirehoseWindow.flat_chk)`: during the run ds9 shows each normalized pixel-flat frame (`fire_superflat`, 0.9..1.1), the illumination flat (0.5..1.5) and the pixel flat (0.9..1.1), each with a Continue / "Stop showing these" prompt; headless: the products are recorded afterwards | wired (the per-order illumination-fit plots are not images; not shown) |
 
 ## Structure tab
 
@@ -123,9 +125,10 @@ Pipeline callbacks (`FirehoseWindow.pipeline_callbacks`):
 | `status` | cancel check (`CancelToken.check`); the message itself arrives through logging | wired |
 | `siren` | not needed (pipeline sirens are ERROR log records → boxed in the pane) | — |
 | `match_skies` | `SkyMatchDialog` on the GUI thread (`GuiBridge`) | wired |
-| `findobj_chk` (Inspect results) | image to ds9 + Continue prompt | wired |
-| `findobj_inter` (Interactive/User Fit, Interpolation Table) | `findobj_inter_hook` (None → automated finder, warning) | stub (Phase 6) |
-| `tilts_chk` (slit-tilt Inspect/Debug) | none (plots) | stub (Phase 6, warning) |
+| `findobj_chk` (Inspect results) | `FirehoseWindow.findobj_chk` → `Display.findobj_chk` (-70..70, traces/apertures as regions) + Continue prompt | wired |
+| `findobj_inter` (Interactive/User Fit, Interpolation Table) | `findobj_inter_hook` = `FirehoseWindow.findobj_inter` → `aperture_tool.make_findobj_inter` (ds9 + `ApertureDialog`) | wired |
+| `tilts_chk` (slit-tilt Inspect/Debug) | `FirehoseWindow.tilts_chk` → `Display.tilts_chk` ("traces" stage: rectified order, line fits) + Continue / "Stop showing these"; only with ds9 | wired |
+| `extract_chk` (new; `chkext`) | `FirehoseWindow.extract_chk` → `Display.extract_chk` (frames 1/2) + Continue / "Stop showing these"; only with ds9 | wired |
 | `box_rad_fix` | `QInputDialog.getDouble` on the GUI thread | wired |
 
 ## Preferences dialog (`fire_pipe_setprefs`)
@@ -143,7 +146,7 @@ Non-modal, changes apply immediately (as the IDL `COMMON share` variables), "Exi
 | Object/Aperture Finding: Verbosity (`findverb_dropbox`) | Silent / Verbose / LOUD | none (IDL: no event case); GUI: log level of findobj |
 | Spectral Extraction: Extraction Method (`ext_dropbox`) | Optimal (Faint objs) / Boxcar (Bright objs) | `bright` |
 | Overwrite existing extractions (slow)?: Clobber (`set_clob`, tooltip "Delete files.") | | `clobber` |
-| (`extverb`, no widget) | 0 | `chkext` |
+| (`extverb`, no widget in IDL) | port adds Spectral Extraction ▸ "User interaction": Automated / Inspect Results | `chkext` 0/1 |
 | "?" buttons (`x_helpwidg`) | non-modal `QMessageBox`, IDL text | |
 | Exit Prefs (`quit_prefs`) | closes | |
 
@@ -208,19 +211,71 @@ Expected Phase-4 call: `fire_guicombine(fs, targs=, orders=, reduxdir=, viewer=)
 
 ## Image display (ds9 via XPA)
 
+Tested against ds9 8.7 (macOS app bundle) with the XPA tools of a conda environment
+(`tests/test_ds9_real.py`, marker `ds9`; screenshots in `~/DATA/FIRE/jan19_pyro/work/ds9/screenshots/`).
+
 | IDL | Python (`gui/display.py`) |
 |---|---|
-| `xatv, img` | `Display.show_image` → temp FITS + `xpaset -p ds9 fits <file>` |
-| `xatv, min=, max=` / histeq | `scale_args`: `scale limits lo hi`, `scale mode zscale`, `scale histequ` |
-| trace/aperture overlays (`xatvplot`) | `order_regions` / `point_regions` → `xpaset ds9 regions` (stdin) |
-| wave/sigma readout frames | `frame new`, `lock crosshair image` |
-| `/block` ("press q to continue") | `FirehoseWindow.prompt_continue` (Qt dialog, GUI thread) |
+| `xatv, img` | `Display.show_image` → temp FITS (numpy order unchanged) + `xpaset -p firehose file <path>` + `zoom to fit` |
+| `xatv, min=, max=` / `/histeq` | `scale_args`: `scale linear` + `scale limits lo hi`; `scale mode zscale`; `scale histequ` + `scale mode minmax` |
+| overlays (`xatvplot`, traces burned in at -10000) | region text → `xpaset firehose regions` (stdin): `edge_regions`, `trace_regions`/`objstr_regions`, `tilt_regions`, `seed_regions`, `point_regions` (open curves are `segment(...)`: ds9 has no `polyline`) |
+| cursor input (`xatv_xy` SPACE, `f_splot` clicks) | `get_regions` (`xpaget firehose regions -format ds9 -system image`, parsed by `parse_regions`), `crosshair` (`crosshair image`), `imexam` (`imexam key coordinate image`, blocks until a key) |
+| wave/sigma readout frames | `frame frameno N`, `lock crosshair image`, `lock frame image` |
+| `/block` ("press q to continue") | `FirehoseWindow.prompt_continue` / `prompt_more` (Qt, GUI thread) |
 | batch / no display | `NullDisplay` |
 
-`XPA_METHOD=local` is set in the subprocess environment. `firehose --display auto` (default)
-uses ds9 when `xpaset`/`xpaget`/`xpaaccess` are on the PATH; `XPADisplay.launch()` starts ds9
-if none is listening. The command strings are unit-tested without ds9 (`tests/test_gui.py`);
-they have not yet been run against a real ds9 (not installed on the development machine).
+Programs: XPA tools from `--xpa-dir` / `$FIREHOSE_XPA_DIR`, then `PATH`, then `sys.prefix/bin`
+and `$CONDA_PREFIX/bin`, then `/opt/homebrew/bin`, `/usr/local/bin`, the conda `fire_reduce`
+env and other conda envs; ds9 from `--ds9` / `$FIREHOSE_DS9`, `PATH`, then
+`/Applications/SAOImageDS9.app/Contents/MacOS/ds9`. `XPA_METHOD=local` is set for every
+subprocess. ds9 is started as `ds9 -title firehose`, so the XPA name is `firehose` and a ds9
+opened by the user (XPA name `ds9`) is never driven. `firehose --display auto` (default) uses
+ds9 when the tools and ds9 are found; the first image starts ds9 if none is listening (and a new
+one if the user closed it).
+
+Loading: ds9 8.7 accepts `fits <path>` and `file <path>` with `xpaset -p` (both tested);
+`LOAD_CMD = 'file'`, the command documented for file names in every ds9 version.
+
+Orientation: processed frames (`np.rot90` of the raw frame) appear as in `xatv`: orders
+vertical, order 31 at the left, blue at the bottom; numpy `img[j, i]` is ds9 pixel `(i+1, j+1)`
+(checked pixel by pixel with `xpaget data image`).
+
+### IDL `xatv` calls and their ds9 equivalents
+
+| IDL call | Range | Hook → display |
+|---|---|---|
+| `fire_traceorders` `/CHK`: `xatv, tmp, /histeq` (edges burned in) | histeq | `trace.traceorders(chk=)` → `FirehoseWindow.trace_chk` → `Display.show_orders` (zscale; edges green/red curves, order numbers) |
+| `fire_makeflat`: `xatv, illumflat, min=0.5, max=1.5`; `xatv, flat, min=0.9, max=1.1` | as IDL | `flat.makeflat(chk=)` `'display'` events → `FirehoseWindow.flat_chk` → `Display.flat_chk` |
+| `fire_superflat` `/CHK`: `xatv, thismask*image, min=0.9, max=1.1` per flat | as IDL | `flat.superflat(chk=)` `'display'` (new event, same hook) |
+| `fire_wavepix` check: `xatv, waveqa, min=-100, max=200` (1000 for the 2 narrowest orders), rectified arc with traced lines | as IDL | `tilts.wavepix(chk=)` stage `'traces'` → `FirehoseWindow.tilts_chk` → `Display.tilts_chk` (rectified order, x zoom to fit, y stretched; green fits, red measured points) |
+| `fire_findobj` `CHK`: `xatv, tmp, min=-70, max=70` (traces/apertures burned in) | as IDL | `findobj.fire_findobj(chk=)` → `FirehoseWindow.findobj_chk` → `Display.findobj_chk` (+ trace/aperture curves, labels `a31`…) |
+| `fire_findobj` `/INTER`/`PROF_TABINPUT`: `xatv_xy, img_minsky, min=-100, max=100, tset_slits=` | as IDL | `findobj_inter` → `aperture_tool.make_findobj_inter` (image + order edges, ds9 region mode) + `ApertureDialog` |
+| `fire_echextobj` `CHK`: `xatv, (sci-sky)*(omask>0), min=-50, max=200`; `xatv, (sci-sky-obj)*sqrt(modelivar)*(omask>0), min=-6, max=6` | as IDL | new `PipelineCallbacks.extract_chk` (`pipeline.extract_check_images`) → `Display.extract_chk` (frames 1 and 2, crosshair locked) |
+| `fire_skymodel`, `fire_localskysub`, `f_extapprof`, `f_extechopt`, `f_fntobj` debug `xatv`s | | not hooked (debug-only code paths, no FIREHOSE preference reaches them) |
+
+### Interactive tools
+
+**Object apertures** (`gui/aperture_tool.py`, `chkobj` 2 "Interactive/User Fit" and 3
+"Interpolation Table"; IDL `xatv_xy` keys in brackets): the frame and the order edges are in
+ds9 (region mode). Marks [SPACE] come from point (or any) regions placed in ds9 ("Get marks
+from ds9"), the ds9 crosshair ("Add crosshair"), clicks on the dialog's spatial-profile plot,
+or typed rows (order, slit fraction) — the interpolation table. The centre vs order [O] is
+the mark itself, the mean, a line or a quadratic (IDL: 1/2/3/>3 marks); the aperture [A] is in
+pixels (radius, 1..30) or arcsec FWHM (per-order slit-width fit), default 10 pixels as IDL.
+"Profile fit" [B/T + `x1dfit` BSPLIN] smashes the order's profile over a row range and fits a
+cubic B-spline (knot spacing in slit fraction); "Extract with fitted profile" returns
+`prof_fit`. "Show in ds9" draws traces and apertures. "Use apertures" returns
+`{'xx','yy','box_rad'}` (or `{'prof_fit'}`) to `fire_findobj`; "Automatic finding" returns
+None (automated finder); "Skip exposure" skips the frame.
+
+**Slit edges** (`gui/edge_editor.py`, Trace tab "Interactive"): a plot of the saw-tooth cut
+`fsum` with left (green) and right (red) seeds: left click adds a left seed, right/shift click
+a right seed, drag moves, ctrl/cmd click or `d` deletes; seeds snap to the nearest extremum
+("Snap to peak"); both lists are editable text. "Show in ds9" draws the trace image and the
+seeds as short line regions at the reference row; seeds moved, deleted or created in ds9 come
+back with "Read from ds9" (new regions are classified left/right by the sign of `fsum`). OK
+checks IDL's conditions (21 of each, > 40 pixels apart) and asks "Try again (exit if no)?";
+No/Cancel returns the automatic seeds.
 
 ## Deviations from the IDL GUI
 
@@ -249,5 +304,24 @@ Behaviour (IDL quirks fixed rather than copied):
 * Relative structure file names resolve against the Redux Directory (IDL: the process cwd).
 * Quicklook also shows the frame in ds9 when a display is available. Like IDL, it still
   reports "not yet implemented".
+
+Display and interactive tools:
+
+* Trace check: zscale instead of histeq (ds9's `histequ` over min..max was nearly blank on
+  real frames); overlays are region curves rather than pixels set to -10000 (the science code
+  still burns them into the `fire_findobj` check image, as IDL).
+* Repeated displays (slit tilts per order, flats per frame, extraction per exposure) offer
+  "Stop showing these" for the rest of the run.
+* Extraction display: IDL had no widget for `chkext`; a "User interaction" row was added to
+  the Spectral Extraction frame of the preferences.
+* Aperture tool: sub-pixel traces `left + frac*(right-left)` (IDL: the integer column nearest
+  `frac`); each order uses its own fitted slit fraction (IDL fitted, then used the first
+  order's value `xprof[0]` everywhere); the profile range is given in rows (IDL: wavelengths at
+  two marks, the same range within one order); `x1dfit`'s interactive B-spline is a
+  least-squares cubic B-spline with a user-set knot spacing; "Automatic finding" (returns
+  None) and "Skip exposure" are new (IDL crashed without marks).
+* Edge editor: both edge sets in one plot (IDL: two `f_splot` sessions), with snapping and ds9
+  editing; the `x_fndpeaks` fallback of IDL is not ported (the editor opens with whatever was
+  found, possibly nothing).
 * Not ported: the dead `select_flats` case (it referenced an undefined `targetfiles`) and the
   `if (0)` widget blocks (old Telluric/Combine standard-star forms, Extract checkboxes).
