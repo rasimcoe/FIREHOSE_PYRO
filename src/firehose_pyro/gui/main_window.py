@@ -1161,8 +1161,10 @@ class FirehoseWindow(QMainWindow):
             return
         fs, kw = self.fs, dict(objstrfile=sci_object, clobber=self.xtell_clobberbt.isChecked(),
                                quick=self.xtell_quickbt.isChecked(), name=name, rawpath=self.raw_dir(),
-                               reduxdir=self.redux_dir(),
+                               reduxdir=self.redux_dir(), outdir=os.path.join(self.redux_dir(), "Object"),
                                interactive=self.telluric_interactive_hook)   # Phase 6: xtellcor Qt panels
+        # A new telluric spectrum needs the xconkern kernel choices (KernelChoice), which the Phase 6
+        # panel will supply; until then only frames whose Tel_*_tellspec.fits exists can be corrected.
 
         self.run_job("fire_telluric", lambda token: call_flexible(fn, fs, **kw),
                      lambda res, el: self.say(f"Done calibrating telluric for science object {sci_object}"
