@@ -45,6 +45,18 @@ Kept IDL behavior (flagged for the owner; ``fix_idl_bugs=True`` changes it)
 * The fit quality is often poor in orders with few lines (e.g. order 11
   ThAr: 3 lines, RMS ~2 A); the port reproduces it.
 
+Validation (Jan 2019 golden bundle, all 48 ``Arc_sol``/``ArcImg`` products)
+---------------------------------------------------------------------------
+* Given IDL's own ``sv_aspec``, line identification and fits are identical for
+  48/48 arcs (same lines, centroids to 1e-4 pix, coefficients to 1e-9).
+* End to end from ``Arc####.fits`` and the recovered IDL ``piximg``: 1005 of
+  1008 orders keep the same line set; per-order median |dv| of the wavelength
+  image is 0 (float32 ulps, 0.165/0.329 km/s); 43/48 arcs have every order's
+  95th percentile < 0.5 km/s. The rest have one order with p95 1-10 km/s,
+  traced to knife-edge decisions (B-spline breakpoint count, search windows)
+  that depend on the recovered ``piximg`` below its float32 precision.
+* ``thar_tweak`` reproduces ``OHCORR`` to 3e-4 km/s (arcs 1025, 2025).
+
 Not ported (headless pipeline never reaches them)
 -------------------------------------------------
 * The ``x_templarc`` fall-back that f_fitpixarc runs when fewer than two
