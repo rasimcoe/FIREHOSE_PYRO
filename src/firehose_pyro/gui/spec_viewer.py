@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import weakref
 from collections.abc import Callable
 
 import numpy as np
@@ -919,6 +920,8 @@ class SpectrumViewer(QWidget):
 class SpectrumWindow(QMainWindow):
     """Top-level window around a :class:`SpectrumViewer` (the ``x_splot`` window)."""
 
+    closed = pyqtSignal()
+
     def __init__(self, data=None, parent=None, **kw):
         super().__init__(parent)
         self.viewer = SpectrumViewer(data, **kw)
@@ -937,6 +940,11 @@ class SpectrumWindow(QMainWindow):
         self._act(m, "Close", self.close, "Ctrl+W")
         h = self.menuBar().addMenu("Help")
         self._act(h, "Key bindings", self.viewer.show_help)
+
+    def closeEvent(self, ev) -> None:          # noqa: N802 (Qt name)
+        super().closeEvent(ev)
+        if ev.isAccepted():
+            self.closed.emit()
 
     def _act(self, menu, text, slot, shortcut=None) -> QAction:
         a = QAction(text, self)
@@ -987,21 +995,22 @@ def open_spectrum(src, err=None, *, title: str | None = None, second=None, tellu
     w = SpectrumWindow(src, parent=parent, err=err, title=title, second=second, telluric=telluric, order=order,
                        order_number=order_number, column=column, overview=overview)
     _windows.append(w)
-    w.destroyed.connect(lambda *_: _windows.remove(w) if w in _windows else None)
+    ref = weakref.ref(w)
+    w.closed.connect(lambda: _forget(ref()))
     if show or block:
         w.show()
         w.viewer.canvas.setFocus()
-    if block:
+    if block and w.isVisible():
         loop = QEventLoop()
-        w.viewer.closeRequested.connect(loop.quit)
-        orig = w.closeEvent
-
-        def close_event(ev, orig=orig):
-            orig(ev)
-            loop.quit()
-        w.closeEvent = close_event
+        w.closed.connect(loop.quit)
         loop.exec()
     return w
+
+
+def _forget(win) -> None:
+    """Drop a closed window from the module's keep-alive list (callers may still hold it)."""
+    if win in _windows:
+        _windows.remove(win)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -306,6 +306,22 @@ def test_quit_closes_window(app):
     assert not w.isVisible()
 
 
+def test_block_until_closed(app):
+    """IDL /block: open_spectrum returns only after the window closes ('q' pressed here)."""
+    from PyQt6.QtCore import QTimer
+    seen = {}
+
+    def press_q():
+        w = SV._windows[-1]
+        seen["visible"] = w.isVisible()
+        w.viewer.key("q")
+
+    QTimer.singleShot(50, press_q)
+    w = SV.open_spectrum(np.ones(50), block=True)
+    assert seen["visible"] and not w.isVisible()
+    assert w not in SV._windows
+
+
 def test_cli_screenshot(app, tmp_path):
     w, f, e = _synthetic(1, 500)
     fits.PrimaryHDU(f[0].astype(np.float32), fits.Header({"CRVAL1": 10000.0, "CDELT1": 0.25})).writeto(
