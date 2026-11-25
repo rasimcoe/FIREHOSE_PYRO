@@ -173,12 +173,12 @@ def long_slits2x(tset_slits: tuple[TraceSet, TraceSet], slitid: int | None = Non
     cols = np.arange(nx)
     doslits = [slitid] if slitid else range(1, xx1.shape[0] + 1)
     for s in doslits:
-        l, r = xx1[s - 1], xx2[s - 1]
-        xsize = r - l
-        ix1 = np.minimum(np.maximum(np.ceil(l), 0), nx - 1).astype(np.int64)
+        lft, r = xx1[s - 1], xx2[s - 1]
+        xsize = r - lft
+        ix1 = np.minimum(np.maximum(np.ceil(lft), 0), nx - 1).astype(np.int64)
         ix2 = np.maximum(np.minimum(np.floor(r), nx - 1), 0).astype(np.int64)
         inside = (cols[None, :] >= ix1[:, None]) & (cols[None, :] <= ix2[:, None])
-        val = ((cols[None, :] - l[:, None]) / xsize[:, None]).astype(F32)
+        val = ((cols[None, :] - lft[:, None]) / xsize[:, None]).astype(F32)
         ximg[inside] = val[inside]
     return ximg
 
@@ -233,7 +233,8 @@ def _mpfitpeak_gauss_neg(x: np.ndarray, y: np.ndarray, nterms: int = 4):
         return f + p[0] * m * np.exp(-0.5 * np.where(m, u, 0.0))
 
     with np.errstate(all="ignore"):
-        p, ier = leastsq(lambda p: y - model(p), p0, ftol=1e-10, xtol=1e-10, maxfev=200 * (nterms + 1))
+        p, _, _, _, ier = leastsq(lambda p: y - model(p), p0, ftol=1e-10, xtol=1e-10, maxfev=200 * (nterms + 1),
+                                  full_output=True)
     p = np.asarray(p, dtype=np.float64)
     p[2] = abs(p[2])
     return p, ier in (1, 2, 3, 4) and np.all(np.isfinite(p))
@@ -524,13 +525,11 @@ def long_objfind(image: np.ndarray, tset_slits: tuple[TraceSet, TraceSet], invva
     if masks:
         skymask = slitmask > 0
         median_fwhm = _median_even(obj["FWHM"])
-        rows = np.arange(ny)
+        cols = np.arange(nx)
         for k in range(len(obj)):
             xmin = np.minimum(np.maximum(np.floor(obj["XPOS"][k] - median_fwhm / 2.0), 0), nx - 2).astype(np.int64)
             xmax = np.maximum(np.minimum(np.ceil(obj["XPOS"][k] + median_fwhm / 2.0), nx - 1), 0).astype(np.int64)
-            cols = np.arange(nx)
-            skymask[(cols[None, :] >= xmin[:, None]) & (cols[None, :] <= xmax[:, None])
-                    & (rows[:, None] >= 0)] = False
+            skymask[(cols[None, :] >= xmin[:, None]) & (cols[None, :] <= xmax[:, None])] = False
     obj["OBJID"] = np.arange(len(obj)) + 1
     log.info("long_objfind: Number of objects = %d", len(obj))
     return LongObjfindResult(obj, skymask, objmask)
@@ -633,8 +632,8 @@ class EchJoeFindInfo:
     tset_smooth: tuple[TraceSet, TraceSet] | None = None
 
 
-def _sn_of_box(img, var, waveimg, snmask, left, right):
-    """Median S/N of a boxcar between ``left`` and ``right`` (``fire_echjoefind``)."""
+def _sn_of_box(img, var, snmask, left, right):
+    """Boxcar flux and inverse variance between ``left`` and ``right`` (``fire_echjoefind``)."""
     fx = extract_asymbox2(img * snmask, left, right)
     fvar = extract_asymbox2(var * snmask, left, right)
     pixtot = extract_asymbox2(np.ones_like(var, dtype=F32), left, right)
@@ -717,10 +716,10 @@ def fire_echjoefind(img: np.ndarray, sciivar: np.ndarray, waveimg: np.ndarray, g
         ls = np.maximum(xp + obj_shift - sn_box_rad / cbin, lo_lim)
         rs = np.minimum(xp + obj_shift + sn_box_rad / cbin, hi_lim)
         snmask = (omask == 31 - qq) & (sciivar > 0.0) & (waveimg > 0.0)
-        fx, fi = _sn_of_box(img, var, waveimg, snmask, le, re)
+        fx, fi = _sn_of_box(img, var, snmask, le, re)
         box_denom = extract_asymbox2((waveimg > 0.0).astype(F32), le, re)
         wave = extract_asymbox2(waveimg, le, re) / (box_denom + (box_denom == 0))
-        fx_s, fi_s = _sn_of_box(img, var, waveimg, snmask, ls, rs)
+        fx_s, fi_s = _sn_of_box(img, var, snmask, ls, rs)
         med_sn = _sn_median(fx, fi, wave, allow_empty=True)
         med_sn_s = _sn_median(fx_s, fi_s, wave, allow_empty=False)
         sn_arr[i] = 0.0 if med_sn_s is None else med_sn - med_sn_s
