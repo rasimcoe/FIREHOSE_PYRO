@@ -47,7 +47,7 @@ Numerics
 --------
 The idlutils/xidl/astrolib primitives (bspline_iterfit, trace_crude/fweight/
 gweight, xy2traceset, x_fndpeaks, robust_poly_fit, djs_avsigclip, IDL
-INTERPOL/INTERPOLATE) are re-implemented in the private module
+INTERPOL/INTERPOLATE) are the shared re-implementations in
 :mod:`firehose_pyro.echelle._idl_numerics` rather than taken from PypeIt; the
 PypeIt 3.0 equivalents differ in knot placement/precision, rejection and
 centroid-window conventions, which matter at the 0.01-pixel level here.
@@ -57,7 +57,7 @@ Validation (Jan 2019 golden data, ``tests/test_golden_tilts.py``)
 -----------------------------------------------------------------
 The golden ``Flat/piximg_flats_*.fits`` were made by ``fire_makeflat`` from
 the second ThAr of each night (fire_1002/2002/3002) and from the padded,
-pre-illumination-tweak slit edges (``SlitEdges.from_ostr``), not from the
+pre-illumination-tweak slit edges (:meth:`~firehose_pyro.echelle.traceset.SlitSet.from_ostr`), not from the
 ``Orders_*.fits`` on disk, which ``fire_superfast_superflat(/TWEAK)``
 overwrote afterwards. With those inputs the port matches IDL to a per-order
 median of <= 0.003 pix and p95 <= 0.035 pix in orders 31-12, except order 29
@@ -71,15 +71,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import cache
 
 import numpy as np
-from astropy.io import fits
 
 from firehose_pyro.echelle import _idl_numerics as idl
-from firehose_pyro.echelle._tilts_slits import SlitEdges
+from firehose_pyro.echelle import ordermask as _om
 from firehose_pyro.echelle.proc import badpixfix
-from firehose_pyro.paths import data_path
+from firehose_pyro.echelle.traceset import SlitSet
 
 log = logging.getLogger(__name__)
 
@@ -88,89 +86,24 @@ NORDERS = 21
 
 
 # ---------------------------------------------------------------------------
-# slit geometry (xidl Longslit/Slits, Flat/fire_ordermask.pro)
+# slit geometry (shared implementations in firehose_pyro.echelle.ordermask)
 # ---------------------------------------------------------------------------
-def _idl_round(x):
-    """IDL ``ROUND``: half away from zero."""
-    return np.where(x >= 0, np.floor(x + 0.5), -np.floor(-x + 0.5)).astype(np.int64)
+slits2mask = _om.slits2mask
 
 
-def slits2mask(slits: SlitEdges) -> np.ndarray:
-    """Port of xidl ``long_slits2mask``: numpy ``[y, x]`` int image, slit number (1-based) or 0."""
-    nx, ny = slits.dims
-    left, right = slits.edges()
-    cols = np.arange(nx)[None, :]
-    mask = np.zeros((ny, nx), dtype=np.int16)
-    for islit in range(slits.nslit):
-        x1 = np.maximum(_idl_round(left[:, islit]), 0)[:, None]
-        x2 = np.minimum(_idl_round(right[:, islit]), nx - 1)[:, None]
-        mask[(cols >= x1) & (cols <= x2)] = islit + 1
-    return mask
+def slits2x(slits: SlitSet) -> np.ndarray:
+    """xidl ``long_slits2x``: fractional slit position (0 at left edge, 1 at right), float32 ``[y, x]``."""
+    return _om.slits2x(slits)[0]
 
 
-def slits2x(slits: SlitEdges) -> np.ndarray:
-    """Port of xidl ``long_slits2x``: fractional slit position (0 at left edge, 1 at right), float32."""
-    nx, ny = slits.dims
-    left, right = slits.edges()
-    cols = np.arange(nx)[None, :]
-    ximg = np.zeros((ny, nx), dtype=F32)
-    for islit in range(slits.nslit):
-        xx1, xx2 = left[:, islit], right[:, islit]
-        xsize = xx2 - xx1
-        if np.any(xsize <= 0):
-            raise ValueError(f"long_slits2x: slit {islit + 1} has non-positive width")
-        ix1 = np.minimum(np.maximum(np.ceil(xx1), 0), nx - 1)[:, None]
-        ix2 = np.maximum(np.minimum(np.floor(xx2), nx - 1), 0)[:, None]
-        sel = (cols >= ix1) & (cols <= ix2)
-        val = (cols - xx1[:, None]) / xsize[:, None]
-        ximg[sel] = val[sel]
-    return ximg
+def ordermask(slits: SlitSet, fsr: bool = False, cryo_factor: float = 0.9875, width: float = 0.8,
+              archive_shift: int | str = _om.ARCHIVE_SHIFT) -> np.ndarray:
+    """``Flat/fire_ordermask.pro`` (:func:`firehose_pyro.echelle.ordermask.ordermask`), numpy ``[y, x]``.
 
-
-@cache
-def _wvmap_archive() -> np.ndarray:
-    with fits.open(data_path("calib/fire_wvmap_archive.fits.gz"), memmap=False) as h:
-        return np.asarray(h[0].data, dtype=np.float64)
-
-
-def ordermask(slits: SlitEdges, fsr: bool = False, cryo_factor: float = 0.9875, width: float = 0.8,
-              archive_shift: int = 34) -> np.ndarray:
-    """Port of ``Flat/fire_ordermask.pro``: echelle order number per pixel (numpy ``[y, x]``), 0 outside.
-
-    ``fsr=True`` also trims each order to +/- ``width`` free spectral ranges
-    around its blaze wavelength, using the packaged archive wavelength map
-    shifted by ``archive_shift`` columns. The reference source uses 34; the
-    order-tracing stage found that the Jan 2019 products need 44 (the
-    commented-out value). The FSR mask is only used on the single-frame path
-    of :func:`makescipix`, which no FIREHOSE caller takes.
+    The FSR mask (``fsr=True``) is only used on the single-frame path of :func:`makescipix`,
+    which no FIREHOSE caller takes; ``archive_shift`` defaults to the reference-source 34.
     """
-    nx, ny = slits.dims
-    om = slits2mask(slits).astype(np.int32)
-    om[om > 0] = 32 - om[om > 0]
-    yarr = np.arange(ny)[:, None]
-    if fsr:
-        arch = np.roll(10.0 ** _wvmap_archive(), archive_shift, axis=1)   # IDL shift(..., 34, 0): along x
-        lines_per_micron = 54.49 / 1000.0
-        blaze = 46.0 * 3.14159 / 180.0
-        orders = 11 + np.arange(21)
-        lam0 = (2 / lines_per_micron * np.sin(blaze)) / orders.astype(F32) * 10000.0 * cryo_factor
-        fsrs = lam0 / orders
-        left, right = slits.edges()
-        mid = (left + right) / 2.0
-        for o in orders:
-            lo = lam0[o - 11] - width * fsrs[o - 11]
-            hi = lam0[o - 11] + width * fsrs[o - 11]
-            xs = np.clip(np.trunc(mid[:, 31 - o]).astype(np.int64), 0, nx - 1)
-            waves = arch[np.arange(ny), xs]
-            gd = np.flatnonzero((waves > lo) & (waves < hi))
-            if gd.size == 0:
-                raise RuntimeError("fire_ordermask: mask error")
-            om[(om == o) & ((yarr > gd.max()) | (yarr < gd.min()))] = 0
-    if not fsr:
-        om = om * ((om != 31) | ((yarr > 660.0) & (om == 31)))
-    om = om * ((om != 30) | ((yarr > 317.0) & (om == 30)))
-    om = om * ((om != 29) | ((yarr > 49.0) & (om == 29)))
-    return om
+    return _om.ordermask(slits, fsr=fsr, cryo_factor=cryo_factor, width=width, archive_shift=archive_shift)
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +151,7 @@ class TiltSet:
     nlines: np.ndarray | None = None     # good lines kept per slit
 
 
-def wpix2image(tset2d: TiltSet, slits: SlitEdges, fix_wpix2image_bug: bool = False) -> np.ndarray:
+def wpix2image(tset2d: TiltSet, slits: SlitSet, fix_wpix2image_bug: bool = False) -> np.ndarray:
     """Port of xidl ``long_wpix2image``: evaluate the per-slit surfaces into a float64 pixel image.
 
     See the module docstring for the swapped coefficient-count bug kept by default.
@@ -281,7 +214,7 @@ def _iterstat_median_cols(sub: np.ndarray) -> np.ndarray:
     return np.array([idl.djs_iterstat(sub[:, j], sigrej=2.0)[1] for j in range(sub.shape[1])], dtype=F32)
 
 
-def wavepix(arcimg: np.ndarray, slits: SlitEdges, nsig: float = 7.0, med_err: float = 0.3,
+def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: float = 0.3,
             box_radius: float = 5.0, fwhm: float = 5.0, only_slits=None, thar: bool = False,
             chk: Callable | None = None, mask_badpix: bool = True) -> TiltSet:
     """Port of ``Flat/fire_wavepix.pro`` (``fire_wavepix``): trace arc/sky lines and fit tilt surfaces.
@@ -581,7 +514,7 @@ class PixImage:
     tweak: np.ndarray             # per order (islit index), shift amplitude applied end to end
 
 
-def makescipix(arcimg: np.ndarray, slits: SlitEdges, arc2: np.ndarray | None = None, thar: bool = False,
+def makescipix(arcimg: np.ndarray, slits: SlitSet, arc2: np.ndarray | None = None, thar: bool = False,
                chk: Callable | None = None, fix_wpix2image_bug: bool = False, tweak: bool = True) -> PixImage:
     """Port of ``Flat/fire_makescipix.pro`` (``fire_makescipix``): pixel image from an arc or sky frame.
 

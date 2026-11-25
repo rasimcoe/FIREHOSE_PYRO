@@ -4,7 +4,7 @@ import pytest
 
 from firehose_pyro.echelle import _idl_numerics as idl
 from firehose_pyro.echelle import tilts
-from firehose_pyro.echelle._tilts_slits import SlitEdges
+from firehose_pyro.echelle.traceset import SlitSet
 
 NY = 2048
 TILT = -0.2   # spectral shift per spatial pixel (FIRE ThAr/OH lines: ~ -0.22)
@@ -20,7 +20,7 @@ def _synthetic_slits(nslit=21):
         c[0, k, 0], c[1, k, 0] = left, left + width
         c[:, k, 2] = 3.0          # a little curvature (P2 coefficient)
     del xv
-    return SlitEdges(coeff=c)
+    return SlitSet(coeff=c)
 
 
 def _synthetic_arc(slits, seed=1, nlines=22, amp=3000.0, sigma=1.3, bkg=20.0, noise=4.0):
@@ -99,7 +99,7 @@ def test_wpix2image_bug_flag_changes_only_cubic_t():
 def test_slits2mask_and_slits2x():
     c = np.zeros((2, 1, 5))
     c[0, 0, 0], c[1, 0, 0] = 10.4, 20.6
-    sl = SlitEdges(coeff=c)
+    sl = SlitSet(coeff=c)
     m = tilts.slits2mask(sl)
     assert np.all(np.flatnonzero(m[100]) == np.arange(10, 22))    # round(10.4)=10 .. round(20.6)=21
     x = tilts.slits2x(sl)

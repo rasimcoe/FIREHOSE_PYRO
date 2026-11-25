@@ -1,7 +1,13 @@
-"""Order-number mask from the slit-edge trace sets.
+"""Order-number mask and slit coordinates from the slit-edge trace sets.
 
 Ports of ``Flat/fire_ordermask.pro`` (``fire_ordermask``) and xidl
-``Spec/Longslit/pro/Slits/long_slits2mask.pro`` (``long_slits2mask``).
+``Spec/Longslit/pro/Slits/long_slits2mask.pro`` (``long_slits2mask``) and
+``long_slits2x.pro`` (``long_slits2x``). This is the only copy of these routines;
+the trace, tilt, flat and wavelength stages all use it. ``tset_slits`` is a
+:class:`~firehose_pyro.echelle.traceset.SlitSet` or a ``(left, right)`` pair of
+:class:`~firehose_pyro.echelle.traceset.TraceSet`; edges are evaluated as IDL
+``traceset2xy`` does (float32), which decides the pixel ``round()``/``ceil()``
+picks at half-pixel edges.
 
 Orientation: masks are numpy ``(ny, nx)`` = (spectral row, spatial column), the
 processed-frame orientation; IDL ``mask[x, y]`` is ``mask[y, x]`` here. Order
@@ -30,7 +36,7 @@ from functools import cache
 import numpy as np
 from astropy.io import fits
 
-from firehose_pyro.echelle.traceset import TraceSet
+from firehose_pyro.echelle.traceset import SlitSet, TraceSet
 from firehose_pyro.paths import data_path
 
 NORDERS = 21
@@ -46,7 +52,7 @@ def _idl_round(x):
     return np.where(x >= 0, np.floor(x + 0.5), np.ceil(x - 0.5)).astype(np.int64)
 
 
-def slits2mask(tset_slits: tuple[TraceSet, TraceSet], xshift: float = 0.0) -> np.ndarray:
+def slits2mask(tset_slits: tuple[TraceSet, TraceSet] | SlitSet, xshift: float = 0.0) -> np.ndarray:
     """Port of xidl ``long_slits2mask``: pixel -> slit index (1-based, 0 = no slit), int16 ``(ny, nx)``.
 
     For every row the columns ``round(left) .. round(right)`` (clipped to the
@@ -66,6 +72,40 @@ def slits2mask(tset_slits: tuple[TraceSet, TraceSet], xshift: float = 0.0) -> np
         inside = (cols[None, :] >= x1[:, None]) & (cols[None, :] <= x2[:, None])
         mask[inside] = islit + 1
     return mask
+
+
+def slits2x(tset_slits: tuple[TraceSet, TraceSet] | SlitSet, tol_edg: float | tuple[float, float] = 3
+            ) -> tuple[np.ndarray, np.ndarray]:
+    """Port of xidl ``long_slits2x``: fractional slit position ``ximg`` (float32) and ``edgmask`` (bool), ``(ny, nx)``.
+
+    ``ximg`` (0 at the left edge, 1 at the right) is set only on ``ceil(left) <= x <=
+    floor(right)``: slit-mask pixels outside that range (one pixel at either edge for about
+    half of the rows) keep ``ximg = 0``, as in IDL. ``edgmask`` flags slit-mask pixels closer
+    than ``tol_edg`` pixels to either edge (including those left at ``ximg = 0``).
+    """
+    left, right = tset_slits
+    tol = np.broadcast_to(np.asarray(tol_edg, dtype=float), (2,))
+    nx, ny = left.dims
+    xx1, xx2 = left.eval(), right.eval()           # (nslit, ny) float32
+    ximg = np.zeros((ny, nx), dtype=np.float32)
+    pixleft = np.zeros((ny, nx), dtype=np.float32)
+    pixright = np.zeros((ny, nx), dtype=np.float32)
+    colf = np.arange(nx, dtype=np.float32)[None, :]
+    for islit in range(left.ntrace):
+        x1, x2 = xx1[islit][:, None], xx2[islit][:, None]
+        xsize = x2 - x1
+        if np.any(xsize <= 0):
+            raise ValueError(f"long_slits2x: slit {islit + 1} has non-positive width")
+        ix1 = np.minimum(np.maximum(np.ceil(x1), 0), nx - 1)
+        ix2 = np.maximum(np.minimum(np.floor(x2), nx - 1), 0)
+        sel = (colf >= ix1) & (colf <= ix2)
+        dl = np.broadcast_to(colf - x1, sel.shape)
+        ximg[sel] = (dl / xsize)[sel]
+        pixleft[sel] = dl[sel]
+        pixright[sel] = np.broadcast_to(x2 - colf, sel.shape)[sel]
+    slitmask = slits2mask((left, right))
+    edgmask = (slitmask > 0) & ((pixleft < tol[0]) | (pixright < tol[1]))
+    return ximg, edgmask
 
 
 @cache
