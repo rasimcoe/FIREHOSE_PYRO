@@ -1181,8 +1181,9 @@ class FirehoseWindow(QMainWindow):
         if fn is None:
             self.siren("fire_event: Combining is not available yet (firehose_pyro.combine, Phase 4).")
             return
-        fs, kw = self.fs, dict(targs=targs, orders=self.multispec_outbt.isChecked(), reduxdir=self.redux_dir(),
-                               viewer=self.spectrum_viewer_hook)              # Phase 6: spectrum viewer
+        # combine.fire_guicombine(fire, targets, redux_dir, orders=...); viewer = Phase 6 hook, dropped if unsupported
+        fs, kw = self.fs, dict(targets=targs, orders=self.multispec_outbt.isChecked(), redux_dir=self.redux_dir(),
+                               viewer=self.spectrum_viewer_hook)
         self.say("Combining telluric corrected spectra..." + str_time())
         self.run_job("fire_guicombine", lambda token: call_flexible(fn, fs, **kw),
                      lambda res, el: self.say("Done combining telluric corrected spectra" + str_time(el)))

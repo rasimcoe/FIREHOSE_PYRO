@@ -468,15 +468,15 @@ def test_phase4_hooks(win, monkeypatch):
     assert "Combining is not available yet" in win.console.toPlainText()
     called = {}
 
-    def fire_guicombine(fs, targs, orders=False):
-        called.update(targs=targs, orders=orders)
+    def fire_guicombine(fs, targets, redux_dir, orders=False):     # signature of combine.fire_guicombine
+        called.update(targets=targets, orders=orders)
         return "ok"
 
     monkeypatch.setitem(sys.modules, "firehose_pyro.combine", types.SimpleNamespace(fire_guicombine=fire_guicombine))
     win.multispec_outbt.setChecked(True)
     win.on_go_combine()
     assert _wait(lambda: "Done combining" in win.console.toPlainText(), 5)
-    assert called == {"targs": ["QSO"], "orders": True}
+    assert called == {"targets": ["QSO"], "orders": True}
     win.on_go_sensfunc()
     assert "target has not been chosen" in win.console.toPlainText()
 
