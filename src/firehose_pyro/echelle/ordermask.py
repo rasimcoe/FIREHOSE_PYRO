@@ -8,13 +8,20 @@ processed-frame orientation; IDL ``mask[x, y]`` is ``mask[y, x]`` here. Order
 numbers are 11..31 with 0 off-order; trace index ``i`` (left to right on the
 detector) is order ``31 - i``.
 
-Open question for the owner: ``fire_ordermask(/FSR)`` shifts the archived
-wavelength map by 34 columns in the legacy repo (650b720), with a commented-out
-line using 44. The golden Jan 2019 ``Orders_*.fits`` masks match the 44-column
-shift to within a couple of pixels and are off by ~7000 pixels (FSR row cuts
-moved by 2-3 rows) with 34. So the IDL installation that reduced that run used
-44. The default here follows the reference source (34); pass
-``archive_shift=GOLDEN_ARCHIVE_SHIFT`` to reproduce the golden products.
+Archive shift: ``fire_ordermask(/FSR)`` shifts the archived wavelength map by
+34 columns in the legacy repo (650b720), with a commented-out line using 44.
+The golden Jan 2019 ``Orders_*.fits`` masks are reproduced exactly only with
+44 (34 moves the FSR row cuts by 2-3 rows, ~7000 pixels). Because the optics
+drift between thermal cycles, the default is now ``archive_shift='auto'``:
+the drift of the order pattern relative to Jan 2019 is measured against the
+archive's footprint (:mod:`firehose_pyro.echelle.drift`) and added to 44. On
+all three Jan 2019 nights this gives exactly 44. An integer overrides it
+(``ARCHIVE_SHIFT`` = 34 is the reference-source value).
+
+Row cuts: orders 31/30/29 are cut below hand-set rows 660/317/49 (where their
+left edge is at ~32 pix). ``row_cuts='auto'`` derives them from the traced
+left edge instead (off by a few rows from IDL even on the 2019 nights, which
+is why it is not the default).
 """
 from __future__ import annotations
 
@@ -67,12 +74,22 @@ def _wvmap_archive_raw() -> np.ndarray:
         return 10.0 ** np.asarray(h[0].data, dtype=np.float64)
 
 
-def wvmap_archive(shift: int = ARCHIVE_SHIFT) -> np.ndarray:
+def wvmap_archive(shift: int = ARCHIVE_SHIFT, row_shift: int = 0) -> np.ndarray:
     """``shift(10^(fire_wvmap_archive), shift, 0)``: archived wavelength map (Angstrom), numpy ``(ny, nx)``.
 
-    IDL ``shift(a, s, 0)`` moves IDL x (spatial, numpy axis 1) by ``s`` columns.
+    IDL ``shift(a, s, 0)`` moves IDL x (spatial, numpy axis 1) by ``s`` columns
+    (wrapping). ``row_shift`` (not IDL) moves it by whole rows, filling with 0
+    (no wavelength).
     """
-    return np.roll(_wvmap_archive_raw(), shift, axis=1)
+    arc = np.roll(_wvmap_archive_raw(), shift, axis=1)
+    if row_shift:
+        out = np.zeros_like(arc)
+        if row_shift > 0:
+            out[row_shift:] = arc[:-row_shift]
+        else:
+            out[:row_shift] = arc[-row_shift:]
+        arc = out
+    return arc
 
 
 def order_lam0(cryo_factor: float = CRYO_DEFAULT) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -88,7 +105,8 @@ def order_lam0(cryo_factor: float = CRYO_DEFAULT) -> tuple[np.ndarray, np.ndarra
 
 def ordermask(tset_slits: tuple[TraceSet, TraceSet], fsr: bool = False, cryo_factor: float | None = None,
               width: float | None = None, left_pad: float = 0.0, right_pad: float = 0.0,
-              archive_shift: int = ARCHIVE_SHIFT) -> np.ndarray:
+              archive_shift: int | str = "auto", archive_row_shift: int = 0, edge_kind: str = "orders",
+              row_cuts: str = "idl") -> np.ndarray:
     """Port of ``Flat/fire_ordermask.pro`` (``fire_ordermask``): order-number image, int16 ``(ny, nx)``.
 
     ``fsr=True`` zeroes rows outside ``lam0 +/- width*FSR`` of each order,
@@ -96,10 +114,13 @@ def ordermask(tset_slits: tuple[TraceSet, TraceSet], fsr: bool = False, cryo_fac
     cuts follow IDL: order 30 keeps rows > 317, order 29 rows > 49, and order 31
     rows > 660 unless ``fsr`` is set.
 
-    ``archive_shift``: column shift applied to the archived wavelength map. The
-    legacy source at 650b720 uses 34; the Jan 2019 golden reduction is only
-    reproduced with 44 (the commented-out line in ``fire_ordermask.pro``), so the
-    IDL that produced it ran the older value. See the module docstring.
+    ``archive_shift``: column shift applied to the archived wavelength map, or
+    ``'auto'`` to measure it together with a row shift (see the module
+    docstring); ``archive_row_shift`` is the row shift used with an integer
+    ``archive_shift`` (IDL: 0). ``edge_kind`` says which
+    edges ``tset_slits`` holds, for the auto measurement: ``'orders'`` (padded and
+    flat-tweaked, as stored in ``Orders_*.fits``) or ``'traced'`` (raw traces).
+    ``row_cuts``: ``'idl'`` (hand-set rows) or ``'auto'`` (from the left edges).
     """
     if width is None or width == 0:
         width = WIDTH_DEFAULT
@@ -119,7 +140,10 @@ def ordermask(tset_slits: tuple[TraceSet, TraceSet], fsr: bool = False, cryo_fac
     yarr = np.arange(ny, dtype=np.float32)[:, None]
 
     if fsr:
-        archive = wvmap_archive(archive_shift)
+        if archive_shift == "auto":
+            from firehose_pyro.echelle.drift import auto_archive_shift
+            archive_shift, archive_row_shift, _ = auto_archive_shift(tset_slits, kind=edge_kind)
+        archive = wvmap_archive(int(archive_shift), int(archive_row_shift))
         orders, lam0, fsr_ang = order_lam0(cryo_factor)
         # IDL uses the *unpadded* input trace sets here
         slit_mid = (tset_slits[0].eval() + tset_slits[1].eval()) / 2.0
@@ -137,9 +161,16 @@ def ordermask(tset_slits: tuple[TraceSet, TraceSet], fsr: bool = False, cryo_fac
             ymin, ymax = gd.min(), gd.max()
             omask[(omask == order) & ((yarr > ymax) | (yarr < ymin))] = 0
 
+    if row_cuts == "auto":
+        from firehose_pyro.echelle.drift import auto_row_cuts
+        cuts = auto_row_cuts(tset_slits[0], kind=edge_kind)
+    elif row_cuts == "idl":
+        cuts = {31: 660, 30: 317, 29: 49}
+    else:
+        raise ValueError(f"row_cuts must be 'idl' or 'auto', not {row_cuts!r}")
     keep = np.ones_like(omask, dtype=bool)
     if not fsr:
-        keep &= (omask != 31) | (yarr > 660.0)
-    keep &= (omask != 30) | (yarr > 317.0)
-    keep &= (omask != 29) | (yarr > 49.0)
+        keep &= (omask != 31) | (yarr > cuts[31])
+    keep &= (omask != 30) | (yarr > cuts[30])
+    keep &= (omask != 29) | (yarr > cuts[29])
     return np.where(keep, omask, 0).astype(np.int16)

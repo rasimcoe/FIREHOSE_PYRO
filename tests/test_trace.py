@@ -147,7 +147,7 @@ def test_find_edges_on_sawtooth_cut():
 def test_traceorders_synthetic():
     img, left, right = _synthetic_flat()
     seen = {}
-    res = T.traceorders(img, y1=250, y2=260, chk=lambda im, le, re: seen.update(n=le.shape))
+    res = T.traceorders(img, y1=250, y2=260, check_orders=False, chk=lambda im, le, re: seen.update(n=le.shape))
     assert seen["n"] == (21, 512)
     xl, xr = res.left.eval(), res.right.eval()
     # the saw-tooth edge sits ~half a pixel left of the logistic midpoint; compare shapes and offsets
@@ -163,7 +163,7 @@ def test_traceorders_synthetic():
 def test_traceorders_raises_without_edges():
     img = np.full((512, 2048), 100.0, dtype=np.float32)
     with pytest.raises(T.TraceError):
-        T.traceorders(img, y1=250, y2=260)
+        T.traceorders(img, y1=250, y2=260, check_orders=False)
 
 
 # ----------------------------------------------------------------- order mask and I/O
@@ -209,3 +209,11 @@ def test_orders_and_ostr_roundtrip(tmp_path):
     back = T.OrderStruct.read(q)
     np.testing.assert_array_equal(back.lhedg, os_.lhedg)
     assert back.ycen[0] == 1024.0 and back.ymax[0] == 2048 and back.profile0.shape == (21, 251)
+
+
+def test_traceorders_ignore_failed_option():
+    img, left, right = _synthetic_flat()
+    a = T.traceorders(img, y1=250, y2=260, check_orders=False)
+    b = T.traceorders(img, y1=250, y2=260, check_orders=False, ignore_failed=True)
+    # all edges are well inside the detector, so excluding failed rows changes nothing material
+    assert np.abs(a.left.eval() - b.left.eval()).max() < 0.05
