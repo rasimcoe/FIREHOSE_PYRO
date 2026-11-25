@@ -107,16 +107,22 @@ def readnoise_from_header(hdr) -> float:
 # ---------------------------------------------------------------------------
 # Heliocentric (barycentric) velocity
 # ---------------------------------------------------------------------------
-def helio_velocity(hdr, location: str = "header") -> float:
+def helio_velocity(hdr, mode: str = "correct") -> float:
     """Barycentric velocity correction (km/s) with astropy, as ``fire_echextobj`` applies it.
 
     IDL: ``helio_corr = -x_keckhelio(RA, DEC, jd=helio_jd(ACQTIME), obs='lco')``,
     i.e. the projection of the observer's barycentric velocity on the line of
-    sight (astropy's ``radial_velocity_correction('barycentric')``); the
-    wavelengths are multiplied by the relativistic factor of this velocity.
-    Time: the header JD (``ACQTIME``, as ``fire_get_jd``). RA/DEC: header degrees.
-    ``location``: ``'header'`` (SITELAT/SITELONG/SITEALT) or ``'astrolib'`` (the
-    ``observatory.pro`` LCO entry IDL used).
+    sight (astropy's ``radial_velocity_correction('barycentric')``, despite the
+    name); wavelengths are multiplied by the relativistic factor of this velocity.
+
+    ``mode='correct'`` (default): header RA/DEC in their own ``EQUINOX`` (FIRE
+    headers give coordinates of date), time = header JD (``ACQTIME``, as
+    ``fire_get_jd``), site = header SITELAT/SITELONG/SITEALT.
+    ``mode='idl'``: reproduces the IDL value to ~6 m/s on all Jan 2019 frames:
+    RA/DEC taken as J2000 (``x_keckhelio``'s default epoch; the coordinates of
+    date are ~19 yr of precession off, a 0.01-0.12 km/s error), time = the
+    *heliocentric* JD (IDL passes ``helio_jd(jd)`` as the observing time) and
+    the astrolib ``observatory.pro`` 'lco' site.
     """
     import astropy.units as u
     from astropy.coordinates import EarthLocation, SkyCoord
@@ -124,16 +130,22 @@ def helio_velocity(hdr, location: str = "header") -> float:
 
     from firehose_pyro.io.headers import header_jd
 
-    jd = header_jd(hdr)
-    if location == "header" and "SITELAT" in hdr:
-        loc = EarthLocation.from_geodetic(float(hdr["SITELONG"]) * u.deg, float(hdr["SITELAT"]) * u.deg,
-                                          float(hdr.get("SITEALT", LCO_ALT)) * u.m)
-    else:
+    t = Time(header_jd(hdr), format="jd", scale="utc")
+    ra, dec = float(hdr["RA"]) * u.deg, float(hdr["DEC"]) * u.deg
+    if mode == "idl":
         loc = EarthLocation.from_geodetic(LCO_LON_EAST * u.deg, LCO_LAT * u.deg, LCO_ALT * u.m)
-    eq = hdr.get("EQUINOX", 2000.0)
-    coord = SkyCoord(float(hdr["RA"]) * u.deg, float(hdr["DEC"]) * u.deg, frame="fk5",
-                     equinox=Time(float(eq), format="jyear"))
-    t = Time(jd, format="jd", scale="utc")
+        coord = SkyCoord(ra, dec, frame="fk5", equinox="J2000")
+        th = t + t.light_travel_time(coord, "heliocentric", location=loc)
+        t = Time(th.jd, format="jd", scale="utc")
+    elif mode == "correct":
+        if "SITELAT" in hdr:
+            loc = EarthLocation.from_geodetic(float(hdr["SITELONG"]) * u.deg, float(hdr["SITELAT"]) * u.deg,
+                                              float(hdr.get("SITEALT", LCO_ALT)) * u.m)
+        else:
+            loc = EarthLocation.from_geodetic(LCO_LON_EAST * u.deg, LCO_LAT * u.deg, LCO_ALT * u.m)
+        coord = SkyCoord(ra, dec, frame="fk5", equinox=Time(float(hdr.get("EQUINOX", 2000.0)), format="jyear"))
+    else:
+        raise ValueError(f"mode must be 'correct' or 'idl', not {mode!r}")
     return float(coord.radial_velocity_correction("barycentric", obstime=t, location=loc).to(u.km / u.s).value)
 
 
@@ -270,7 +282,8 @@ def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, 
     fnovar_den = (msk * P2).astype(F32)
     fnovar_num = (msk * P2 * novar).astype(F32)
     sopt_num = (msk * P2 * sky).astype(F32)
-    newwv = 10.0 ** (crval1 + np.arange(npix) * cdelt)
+    # the golden Obj files hold float32-rounded optimal wavelengths (boxcar ones are double): IDL's grid was float
+    newwv = (10.0 ** (crval1 + np.arange(npix) * cdelt)).astype(F32).astype(np.float64)
     gdpix = np.flatnonzero((msk * P).T.ravel() > 0)
     rb = {name: x_rebin2dspec(wv, arr, newwv, gdpix=gdpix)[0]
           for name, arr in (("f_num", fopt_num), ("f_den", fopt_den), ("s_num", sopt_num), ("v_num", fvar_num),
@@ -533,14 +546,19 @@ def _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg, 
 
 def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slits, objstr: ObjTable,
                    std: bool = False, box_rad=None, helio_corr: bool = True, helio_kms: float | None = None,
-                   ave_fwhm: float | None = None, archive_shift="auto", progress=None) -> ExtractResult:
+                   helio_mode: str = "correct",
+                   ave_fwhm: float | None = None, archive_shift="auto", orders=None,
+                   progress=None) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
     extraction (IDL ``/STD``). ``helio_kms``: use this velocity instead of
-    computing it (stage isolation against IDL's ``HELIO`` keyword).
+    computing it (stage isolation against IDL's ``HELIO`` keyword); ``helio_mode``:
+    see :func:`helio_velocity`.
     ``ave_fwhm``: override the measured mean profile FWHM (slit fraction)
-    that seeds the profile widths. Inputs are not modified.
+    that seeds the profile widths. ``orders``: extract only these order indices
+    (0 = order 31; for testing; the S/N pre-pass still uses all orders).
+    Inputs are not modified.
     """
     say = progress or (lambda msg: log.info(msg))
     sciimg = np.asarray(sciimg, dtype=F32)
@@ -582,7 +600,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
 
     helio = None
     if helio_corr:
-        helio = helio_velocity(hdr) if helio_kms is None else float(helio_kms)
+        helio = helio_velocity(hdr, helio_mode) if helio_kms is None else float(helio_kms)
         waveimg = waveimg.astype(np.float64) * helio_gamma(helio)
         msg = f"Helio corr (NO vacuum) applied for {hdr.get('OBJECT', '')}, helio = {helio:.6f} km/s"
         say(msg)
@@ -625,6 +643,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     order_done = []
     for iorder in srt_s2n:
         qq = int(iorder)
+        if orders is not None and qq not in orders:
+            continue
         ordind = np.flatnonzero(objstr["ORDER"] == qq)
         objstr["MASKWIDTH"][ordind] = max_hwidth[qq] / F32(2.0)
         thismask = (omask == 31 - qq) & (waveimg > 0.0) & (sciimg > -200.0)
