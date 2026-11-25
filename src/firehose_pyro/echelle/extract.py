@@ -67,7 +67,6 @@ from firehose_pyro.echelle._extract_numerics import (
     gaussfit3,
     idl_median,
     idl_round,
-    interpol_linear,
 )
 from firehose_pyro.echelle._idl_numerics import _spl_init, _spl_interp
 from firehose_pyro.echelle._objstr_io import ObjRow, read_objstr, write_objstr
