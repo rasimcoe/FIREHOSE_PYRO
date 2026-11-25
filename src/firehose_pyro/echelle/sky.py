@@ -52,6 +52,17 @@ IDL behaviour kept on purpose
   masking because of order flexure"; with a tolerance of 0 the edge mask is
   (essentially) empty, so no edge pixels are actually excluded.
 * ``bsp = 1.0`` (fire_skymodel), not the ``long_skysub`` default of 0.6.
+* **bkspace creep (IDL side effect, kept; flag ``bkspace_creep``):** idlutils
+  ``bspline_bkpts`` overwrites its ``bkspace`` keyword with the realised spacing
+  ``range/(nbkpts-1)``; IDL passes ``bsp`` by reference through ``long_skysub``, so it grows
+  at every call (two per order) and the last orders are fit with ~1% coarser breakpoints
+  than requested. Without this, orders 29-11 of every frame differ from IDL by ~0.03 sigma.
+* Because of the creep, ``long(range/bkspace)`` is often within float32 rounding of an
+  integer. IDL evaluated it from its float64 ``piximg`` (only a float32 copy survives in
+  ``Final`` ext 3), so in 0-4 orders per frame the IDL breakpoint count differs by one from
+  ours, and the difference propagates to later orders through ``bsp``. This cannot be
+  reproduced from the saved products; ``skysub(nbkpts_hook=)`` lets tests show that it is
+  the only difference (all 24 Jan 2019 tellurics then match at ~1e-5 sigma).
 * The log-sky pre-fit uses ``invvar = 0.1`` and 3-sigma rejection (i.e. ~9.5 in
   ln(sky)): it effectively never rejects; only the following
   ``-4 < (sky - exp(fit))*sqrt(ivar) < 5`` cut removes pixels.
@@ -233,7 +244,8 @@ def bspline_longslit(xdata, ydata, invvar, fullbkpt, nord: int = 4, upper: float
 def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask: np.ndarray,
            skymask: np.ndarray | None = None, edgmask: np.ndarray | None = None, bsp: float = 0.6,
            shiftpix: float = 0.0, islit: int | None = None, sigrej: float = 3.0,
-           check: Callable | None = None, bkspace_creep: bool = True) -> np.ndarray:
+           check: Callable | None = None, bkspace_creep: bool = True,
+           nbkpts_hook: Callable | None = None, state: dict | None = None) -> np.ndarray:
     """Port of xidl ``long_skysub`` and ``Extract/fire_skyshift.pro`` (``shiftpix`` != 0).
 
     Per slit: sort the sky pixels (``slitmask``, ``skymask``, ``sciivar > 0``, not
@@ -249,6 +261,13 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
     ``bkspace`` keyword, which IDL passes by reference, so ``bsp`` grows a little at
     every call (two per slit) and later orders get coarser breakpoints (about +1% by
     the last order). ``False`` uses the requested ``bsp`` for every fit.
+
+    Because of the creep, the breakpoint count ``long(range/bsp) + 1`` of a fit can sit
+    within float32 rounding of an integer; IDL evaluated it with its float64 ``piximg``,
+    of which only a float32 copy survives (``Final`` ext 3), so such knife-edge cases can
+    resolve differently. Diagnostics/tests: ``nbkpts_hook(slitid, which, nb)`` (``which`` is
+    ``'lsky'`` or ``'sky'``) may return another breakpoint count, and ``state`` (a dict)
+    receives the final ``bsp`` under ``'bsp'``.
     """
     sciimg = np.asarray(sciimg, dtype=F32)
     sciivar = np.asarray(sciivar, dtype=F32)
@@ -282,7 +301,7 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
         if pos.size > ny:
             lsky = np.log(sky[pos]).astype(F32)
             lsky_ivar = np.full(pos.size, 0.1)
-            skybkpt = bspline_bkpts(wsky[pos].astype(F32), nord=4, bkspace=bsp)
+            skybkpt = _bkpts(wsky[pos], bsp, nbkpts_hook, slitid, "lsky")
             if bkspace_creep:
                 bsp = float(skybkpt[4] - skybkpt[3])
             _, lsky_fit, _ = bspline_longslit(wsky[pos], lsky, lsky_ivar, skybkpt, upper=sigrej, lower=sigrej,
@@ -290,7 +309,7 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
             res = (sky[pos] - np.exp(lsky_fit)) * np.sqrt(sky_ivar[pos].astype(np.float64))
             lmask = (res < 5.0) & (res > -4.0)
             sky_ivar[pos] = sky_ivar[pos] * lmask
-        fullbkpt = bspline_bkpts(wsky.astype(F32), nord=4, bkspace=bsp)
+        fullbkpt = _bkpts(wsky, bsp, nbkpts_hook, slitid, "sky")
         if bkspace_creep:
             bsp = float(fullbkpt[4] - fullbkpt[3])     # bspline_bkpts: bkspace = bkpt[1] - bkpt[0]
         skyset, yfit, _ = bspline_longslit(wsky, sky, sky_ivar, fullbkpt, groupbadpix=True, maxrej=10,
@@ -300,7 +319,21 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
         sky_image[allp] = bspline_valu(xeval, skyset).astype(F32)
         if check is not None:
             check(slitid, wsky, sky, yfit)
+    if state is not None:
+        state["bsp"] = bsp
     return sky_image
+
+
+def _bkpts(x, bsp, hook, slitid, which):
+    """``bspline_bkpts(x, nord=4, bkspace=bsp)``, optionally with the breakpoint count overridden."""
+    x = np.asarray(x, dtype=F32)
+    fb = bspline_bkpts(x, nord=4, bkspace=bsp)
+    if hook is not None:
+        nb = fb.size - 6
+        nb_new = hook(slitid, which, nb)
+        if nb_new != nb:
+            fb = bspline_bkpts(x, nord=4, nbkpts=nb_new)
+    return fb
 
 
 # --------------------------------------------------------------------------------------
