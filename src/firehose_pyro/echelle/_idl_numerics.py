@@ -1,8 +1,9 @@
-"""Faithful re-implementations of the idlutils / xidl / astrolib numerics used by the tilt stage.
+"""Faithful re-implementations of the idlutils / xidl / astrolib / IDL-library numerics FIREHOSE uses.
 
-Private to :mod:`firehose_pyro.echelle.tilts`. These exist because the slit-tilt
-map has to reproduce IDL at the few-hundredths-of-a-pixel level, and the
-PypeIt equivalents differ in conventions that matter at that level:
+Shared by all echelle stages (trace, tilts, flats, wavelength calibration and
+later stages); this is the one copy of each routine. They exist because the
+calibrations have to reproduce IDL at the few-hundredths-of-a-pixel level, and
+the PypeIt equivalents differ in conventions that matter at that level:
 
 * ``bspline_iterfit``: idlutils rounds breakpoints to float32, stores the
   coefficients as float32, defaults ``invvar`` to ``1/variance(y)`` and rejects
@@ -24,9 +25,13 @@ This module is pure numpy; it deliberately does not import PypeIt (see
 """
 from __future__ import annotations
 
+import logging
+
 import numpy as np
+from scipy import ndimage
 
 F32 = np.float32
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -62,14 +67,25 @@ def idl_smooth(a: np.ndarray, width: float) -> np.ndarray:
 
 
 def idl_median_filter(a: np.ndarray, width: int) -> np.ndarray:
-    """IDL ``MEDIAN(a, width)`` 1D median filter; edges within ``width/2`` are left unchanged.
+    """IDL ``MEDIAN(a, width)`` median filter (1D or 2D); edges within ``width/2`` are left unchanged.
 
-    For even ``width`` IDL's exact window is undocumented; we use the odd window
-    ``width + 1`` (the convention of ``SMOOTH``). Only used for a soft mask
-    inside :func:`x_fndpeaks`.
+    2D (``djs_median(width=)``, boundary 'none'): a ``width x width`` box, odd
+    ``width`` only. 1D, even ``width``: IDL's exact window is undocumented; we use
+    the odd window ``width + 1`` (the convention of ``SMOOTH``). That case is only
+    used for a soft mask inside :func:`x_fndpeaks`; for ``MEDIAN(x, w, /EVEN)`` see
+    :func:`djs_median`.
     """
     a = np.asarray(a)
     w = int(width)
+    if a.ndim > 1:
+        if w % 2 == 0:
+            raise NotImplementedError("2D IDL median with an even width")
+        out = np.array(a, copy=True)
+        h = w // 2
+        filt = ndimage.median_filter(a, size=w, mode="nearest")
+        sl = tuple(slice(h, n - h) for n in a.shape)
+        out[sl] = filt[sl]
+        return out
     if w % 2 == 0:
         w += 1
     if a.size < w:
@@ -80,6 +96,75 @@ def idl_median_filter(a: np.ndarray, width: int) -> np.ndarray:
     srt = np.sort(win, axis=1)
     out[h:a.size - h] = srt[:, w // 2]
     return out
+
+
+def djs_median(a: np.ndarray, width: int, boundary: str = "reflect") -> np.ndarray:
+    """idlutils ``djs_median(a, width=width, boundary='reflect')`` for a 1-D vector.
+
+    IDL pads with ``ceil(width/2)`` values: the reversed first values on the left and the
+    last values *in their original order* on the right (an idlutils quirk of the 1-D
+    branch), then runs ``median(pad, width, /even)``. For even ``width`` the window of
+    point ``i`` is ``i - w/2 .. i + w/2 - 1`` and the value is the mean of the two middle
+    values (verified against the golden pixel flats: orders with even widths match to 1e-6
+    only so). The result has the dtype of ``a``.
+    """
+    if boundary != "reflect":
+        raise NotImplementedError(f"djs_median boundary={boundary!r}")
+    a = np.asarray(a)
+    n = a.size
+    width = int(width)
+    if width <= 1 or n == 1:
+        return a.copy()
+    pad = int(np.ceil(width / 2.0))
+    if pad > n:
+        raise ValueError("djs_median: width larger than twice the vector length")
+    big = np.concatenate([a[:pad][::-1], a, a[n - pad:]])
+    if width % 2:
+        med = ndimage.median_filter(big, size=width, mode="nearest")
+    else:
+        h = width // 2
+        lo = ndimage.rank_filter(big, h - 1, size=width, mode="nearest")
+        hi = ndimage.rank_filter(big, h, size=width, mode="nearest")
+        med = ((lo.astype(np.float64) + hi) / 2.0).astype(big.dtype)
+    return med[pad:pad + n]
+
+
+def convol(arr: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+    """IDL ``CONVOL(arr, kernel, /EDGE_TRUNCATE)`` (centered, no normalization; result in ``arr``'s dtype).
+
+    Centered IDL CONVOL is a correlation, ``R[t] = sum_i A[t + i - m//2] K[i]``, with
+    indices clamped to the array. ``kernel`` has the dimensionality of ``arr`` (numpy axis
+    order); a 1-D kernel along IDL x is ``kernel[None, :]`` for a 2-D image.
+    """
+    arr = np.asarray(arr)
+    out = ndimage.correlate(arr.astype(np.float64), np.asarray(kernel, dtype=np.float64), mode="nearest")
+    return out.astype(arr.dtype)
+
+
+def djs_maskinterp(yval: np.ndarray, mask: np.ndarray, axis: int) -> np.ndarray:
+    """idlutils ``djs_maskinterp`` (no ``xval``, no ``/const``) along numpy ``axis``.
+
+    IDL ``iaxis=0`` (along x) is numpy ``axis=1``; ``iaxis=1`` is ``axis=0``. Masked points
+    are linearly interpolated from the unmasked ones and extrapolated linearly beyond the
+    first/last good point; a line with a single good point is set to it.
+    """
+    y = np.moveaxis(np.array(yval, copy=True), axis, -1)
+    m = np.moveaxis(np.asarray(mask, dtype=bool), axis, -1)
+    idx = np.arange(y.shape[-1])
+    for i in np.ndindex(y.shape[:-1]):
+        bad = m[i]
+        nbad = int(bad.sum())
+        if nbad == 0:
+            continue
+        ngood = y.shape[-1] - nbad
+        if ngood == 0:
+            continue
+        if ngood == 1:
+            y[i] = y[i][~bad][0]
+            continue
+        igood = idx[~bad]
+        y[i + (bad,)] = interpol_linear(y[i][igood], igood, idx[bad])
+    return np.moveaxis(y, -1, axis)
 
 
 def value_locate(x: np.ndarray, u: np.ndarray) -> np.ndarray:
@@ -159,16 +244,122 @@ def interpolate_cubic_rows(img: np.ndarray, xpos: np.ndarray) -> np.ndarray:
     return out
 
 
-def flegendre(x, m: int) -> np.ndarray:
-    """``flegendre(x, m)``: Legendre polynomials P_0..P_{m-1}, shape ``x.shape + (m,)``."""
-    x = np.asarray(x, dtype=np.float64)
-    out = np.empty(x.shape + (m,))
+def flegendre(x, m: int, dtype=np.float64) -> np.ndarray:
+    """``flegendre(x, m)``: Legendre polynomials P_0..P_{m-1}, shape ``x.shape + (m,)``.
+
+    Computed in ``dtype`` (float64 by default; float32 reproduces IDL ``flegendre`` of a
+    float array, as used by ``traceset2xy``).
+    """
+    x = np.asarray(x, dtype=dtype)
+    out = np.empty(x.shape + (m,), dtype=dtype)
     out[..., 0] = 1.0
     if m > 1:
         out[..., 1] = x
     for k in range(2, m):
         out[..., k] = ((2.0 * k - 1.0) * x * out[..., k - 1] - (k - 1.0) * out[..., k - 2]) / k
     return out
+
+
+# ---------------------------------------------------------------------------
+# IDL library: c_correlate, gaussfit/curvefit
+# ---------------------------------------------------------------------------
+def c_correlate(x, y, lags) -> np.ndarray:
+    """IDL ``c_correlate(x, y, lag, /double)``."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    n = x.size
+    xd, yd = x - x.mean(), y - y.mean()
+    out = np.empty(len(lags))
+    for k, lag in enumerate(lags):
+        lag = int(lag)
+        if lag >= 0:
+            out[k] = np.sum(xd[: n - lag] * yd[lag:])
+        else:
+            out[k] = np.sum(yd[: n + lag] * xd[-lag:])
+    return out / np.sqrt(np.sum(xd**2) * np.sum(yd**2))
+
+
+def _gauss_funct(x, a):
+    """IDL ``gauss_funct`` (NTERMS=3): model and analytic partial derivatives."""
+    z = (x - a[1]) / a[2]
+    ez = np.exp(-z**2 / 2.0)
+    pder = np.stack([ez, a[0] * ez * z / a[2], a[0] * ez * z**2 / a[2]], axis=1)
+    return a[0] * ez, pder
+
+
+def curvefit_gauss(x, y, a, tol: float = 1e-3, itmax: int = 20) -> np.ndarray:
+    """IDL ``curvefit`` (Bevington Levenberg-Marquardt, unit weights) for a 3-term Gaussian.
+
+    Ported rather than replaced by scipy because CURVEFIT stops on a relative
+    chi^2 change of ``tol``; on broad, noisy cross-correlation peaks the
+    stopping point differs from the converged minimum by up to ~0.3 pixel,
+    which changes the median template shift in f_fitpixarc (verified on
+    golden arc 1030: only this version reproduces the IDL line centroids).
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    a = np.asarray(a, dtype=np.float64).copy()
+    n = a.size
+    nfree = y.size - n
+    flam = 0.001
+    diag = np.diag_indices(n)
+    for _ in range(itmax):
+        yfit, pder = _gauss_funct(x, a)
+        beta = (y - yfit) @ pder
+        alpha = pder.T @ pder
+        chisq1 = np.sum((y - yfit) ** 2) / nfree
+        if chisq1 < np.sum(np.abs(y)) / 1e7 / nfree:
+            break
+        d = np.diag(alpha)
+        if np.any(~np.isfinite(d)) or np.any(d < np.finfo(np.float32).tiny):
+            # IDL evaluates gauss_funct in float32 (float estimates): the curvature underflows to 0
+            # when the start is far from the data, CURVEFIT fails and the input estimates come back.
+            # (Reproduces golden arc 2026, order 31.)
+            return a
+        c = np.sqrt(np.outer(d, d))
+        while True:
+            arr = alpha / c
+            arr[diag] *= 1.0 + flam
+            try:
+                arr = np.linalg.inv(arr)
+            except np.linalg.LinAlgError:
+                return a
+            b = a + (arr / c) @ beta
+            yfit, _ = _gauss_funct(x, b)
+            chisq = np.sum((y - yfit) ** 2) / nfree
+            if np.isfinite(chisq) and chisq <= chisq1:
+                break
+            flam *= 10.0
+            if flam > 1e30:
+                log.warning("curvefit: failed to converge")
+                return a
+        flam /= 10.0
+        a = b
+        if (chisq1 - chisq) / chisq1 <= tol:
+            break
+    return a
+
+
+def gaussfit(x, y, estimates=None) -> np.ndarray:
+    """IDL ``gaussfit(x, y, coeffs, NTERMS=3[, ESTIMATES=])``: returns ``coeffs``.
+
+    Model ``a0*exp(-((x-a1)/a2)^2/2)``, fit with :func:`curvefit_gauss`.
+    Without ``estimates`` the starting values follow ``gaussfit.pro``.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if estimates is None:
+        n = y.size
+        imax, imin = int(np.argmax(y)), int(np.argmin(y))
+        i0 = imax if abs(y[imax]) > abs(y[imin]) else imin
+        i0 = min(max(i0, 1), n - 2)
+        dy = y[i0]
+        dl = dy / np.e
+        i = 0
+        while (i0 + i + 1) < n and (i0 - i) > 0 and abs(y[i0 + i]) > abs(dl) and abs(y[i0 - i]) > abs(dl):
+            i += 1
+        estimates = [dy, x[i0], abs(x[i0] - x[i0 + i]) or 1.0]
+    return curvefit_gauss(x, y, estimates)
 
 
 # ---------------------------------------------------------------------------
@@ -198,8 +389,20 @@ def djs_iterstat(image, sigrej: float = 3.0, maxiter: int = 10) -> tuple[float, 
     return fmean, fmedian, fsig
 
 
-def djs_avsigclip(array: np.ndarray, axis: int, sigrej: float = 3.0, maxiter: int = 10) -> np.ndarray:
-    """Port of idlutils ``djs_avsigclip`` (C ``arravsigclip``): sigma-clipped mean along ``axis``."""
+def djs_avsigclip(array: np.ndarray, axis: int, sigrej: float = 3.0, maxiter: int = 10, inmask=None,
+                  outmask: bool = False) -> np.ndarray:
+    """Port of idlutils ``djs_avsigclip``: sigma-clipped mean along ``axis``.
+
+    Without masks this is the C ``arravsigclip`` (float32; each iteration clips the
+    survivors of the previous one with strict inequalities). With ``inmask`` (True =
+    bad) or ``outmask=True`` (IDL passes ``outmask=``) IDL calls a different C routine,
+    ``arravsigclip_mask`` (:func:`_avsigclip_mask`), whose clipping restarts from
+    ``inmask`` at every iteration.
+    """
+    if inmask is not None or outmask:
+        a = np.moveaxis(np.asarray(array), axis, 0)
+        im = None if inmask is None else np.moveaxis(np.asarray(inmask, dtype=bool), axis, 0)
+        return _avsigclip_mask(a, sigrej, maxiter, im)
     a = np.moveaxis(np.asarray(array, dtype=F32), axis, -1)
     out = np.empty(a.shape[:-1], dtype=F32)
     for idx in np.ndindex(out.shape):
@@ -212,6 +415,46 @@ def djs_avsigclip(array: np.ndarray, axis: int, sigrej: float = 3.0, maxiter: in
             mval, mdisp = _mean_disp(good)
         out[idx] = mval
     return out
+
+
+def _avsigclip_mask(stack: np.ndarray, sigrej: float, maxiter: int = 10, inmask: np.ndarray | None = None):
+    """idlutils C ``arravsigclip_mask`` (``arravsigmask.c``) along the first numpy axis.
+
+    ``inmask`` is True for *bad* values. Each iteration restarts from ``inmask`` and rejects
+    values with ``|v - mean| >= sigrej * sdev`` (only if sdev > 0). If every value is masked,
+    the plain mean of all values is returned. Accumulation is float64 here (float32 in C).
+    """
+    data = np.asarray(stack, dtype=np.float64)
+    nimg = data.shape[0]
+    bad_in = np.zeros(data.shape, dtype=bool) if inmask is None else np.asarray(inmask, dtype=bool)
+
+    def mean_disp(bad):
+        good = ~bad
+        ngood = good.sum(axis=0)
+        s = np.where(good, data, 0.0).sum(axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = np.where(ngood > 0, s / np.maximum(ngood, 1), data.mean(axis=0))
+            dev2 = np.where(good, (data - mean) ** 2, 0.0).sum(axis=0)
+            disp = np.where(ngood > 1, np.sqrt(dev2 / np.maximum(ngood - 1, 1)), 0.0)
+            all_bad = ngood == 0
+            if all_bad.any():
+                disp_all = np.sqrt(((data - mean) ** 2).sum(axis=0) / max(nimg - 1, 1)) if nimg > 1 else 0.0
+                disp = np.where(all_bad, disp_all, disp)
+        return mean, disp
+
+    nmask = bad_in.sum(axis=0)
+    mval, mdisp = mean_disp(bad_in)
+    active = np.ones(mval.shape, dtype=bool)
+    for _ in range(maxiter):
+        rej = (~bad_in) & (mdisp > 0) & ((data <= mval - sigrej * mdisp) | (data >= mval + sigrej * mdisp))
+        bad = bad_in | rej
+        nbad = nmask + rej.sum(axis=0)
+        newm, newd = mean_disp(bad)
+        upd = active & (nbad != nimg)
+        mval = np.where(upd, newm, mval)
+        mdisp = np.where(upd, newd, mdisp)
+        active &= nbad != nimg
+    return mval.astype(np.float32)
 
 
 def _mean_disp(v: np.ndarray) -> tuple[np.float32, np.float32]:
@@ -367,6 +610,15 @@ class BsplineSet:
         self.nord = int(nord)
         self.bkmask = np.ones(self.fullbkpt.size, dtype=bool)
         self.coeff = np.zeros(self.fullbkpt.size - nord, dtype=F32)
+
+    @classmethod
+    def from_sset(cls, fullbkpt, coeff, bkmask=None, nord: int = 4) -> BsplineSet:
+        """Build from a saved idlutils ``bsplineset`` structure (e.g. ``FIRE_OH_BsplineSset.fits``)."""
+        s = cls(np.ravel(fullbkpt), nord)
+        if bkmask is not None:
+            s.bkmask = np.ravel(np.asarray(bkmask)) != 0
+        s.coeff = np.asarray(np.ravel(coeff), dtype=F32)
+        return s
 
     def value(self, x) -> np.ndarray:
         return bspline_valu(x, self)
@@ -554,27 +806,9 @@ def _valu_action(action, i0, sset):
 
 
 def _reject(ydata, ymodel, invvar, inmask, outmask, upper, lower, maxrej=None, sticky=False):
-    """idlutils ``djs_reject`` as called by ``bspline_iterfit`` (invvar given, no sigma)."""
-    ydiff = ydata - ymodel
-    sq = np.sqrt(invvar)
-    badness = np.zeros(ydata.size)
-    if lower:
-        qbad = ydiff * sq < -lower
-        badness += np.maximum(-ydiff * sq, 0) * qbad
-    if upper:
-        qbad = ydiff * sq > upper
-        badness += np.maximum(ydiff * sq, 0) * qbad
-    badness *= inmask
-    if sticky:
-        badness *= outmask
-    if maxrej:
-        if np.count_nonzero(badness) > maxrej:
-            isort = np.argsort(badness, kind="stable")
-            badness[isort[: badness.size - maxrej]] = 0
-    newmask = (badness == 0) & inmask.astype(bool)
-    if sticky:
-        newmask &= outmask.astype(bool)
-    qdone = bool(np.all(newmask == outmask.astype(bool)))
+    """``djs_reject`` as called by ``bspline_iterfit`` (invvar given, no sigma). Returns ``(qdone, newmask)``."""
+    newmask, qdone = djs_reject(ydata, ymodel, outmask=outmask, inmask=inmask, invvar=invvar, upper=upper,
+                                lower=lower, maxrej=maxrej, sticky=sticky)
     return qdone, newmask
 
 
@@ -583,22 +817,33 @@ def bspline_iterfit(xdata, ydata, invvar=None, nord: int = 4, bkspace=None, nbkp
     """Port of idlutils ``bspline_iterfit`` (1D). Returns ``(sset, yfit, outmask)`` in input order.
 
     ``xdata``/``ydata`` may be multi-dimensional; they are flattened (as IDL does).
+    As in IDL, the breakpoints are computed in the dtype of ``xdata`` (float32 data give a
+    float32 range, which decides the number of breakpoints), and without ``invvar`` the
+    weights are ``0.0*ydata + 1.0/variance(ydata)`` (float32 for float32 ``ydata``), so the
+    rejection thresholds are in units of the *data* standard deviation. Each rejection
+    pass uses the previous mask as ``inmask`` (rejections are permanent).
     """
-    xdata = np.ravel(np.asarray(xdata, dtype=np.float64))
-    ydata = np.ravel(np.asarray(ydata, dtype=np.float64))
+    xin = np.ravel(np.asarray(xdata))
+    yin = np.ravel(np.asarray(ydata))
+    xdata = xin.astype(np.float64)
+    ydata = yin.astype(np.float64)
     nx = xdata.size
     if invvar is None:
         var = np.var(ydata, ddof=1) if nx > 1 else 0.0
         if var == 0:
             var = 1.0
-        invvar = np.full(nx, 1.0 / var)
+        iv = 1.0 / var
+        if yin.dtype == np.float32:
+            iv = float(F32(iv))
+        invvar = np.full(nx, iv)
     else:
         invvar = np.ravel(np.asarray(invvar, dtype=np.float64))
     xsort = np.argsort(xdata, kind="stable")
     maskwork = (invvar > 0)[xsort]
     if not maskwork.any():
         return None, np.zeros(nx), np.ones(nx, dtype=bool)
-    fullbkpt = bspline_bkpts(xdata[xsort][maskwork], nord=nord, bkspace=bkspace, nbkpts=nbkpts, everyn=everyn)
+    xb = xin if xin.dtype in (np.float32, np.float64) else xdata
+    fullbkpt = bspline_bkpts(xb[xsort][maskwork], nord=nord, bkspace=bkspace, nbkpts=nbkpts, everyn=everyn)
     sset = BsplineSet(fullbkpt, nord)
     if maskwork.sum() < nord:
         return sset, np.zeros(nx), np.ones(nx, dtype=bool)
@@ -623,6 +868,57 @@ def bspline_iterfit(xdata, ydata, invvar=None, nord: int = 4, bkspace=None, nbkp
     yout = np.empty(nx)
     yout[xsort] = yfit
     return sset, yout, outmask
+
+
+def djs_reject(ydata, ymodel, outmask=None, inmask=None, sigma=None, invvar=None, upper=None, lower=None,
+               maxrej=None, sticky=False) -> tuple[np.ndarray, bool]:
+    """Port of idlutils ``djs_reject`` (1D, no GROUPDIM/GROUPSIZE/MAXDEV/GROW).
+
+    Returns ``(outmask, qdone)``; ``outmask`` is True for good points. Without ``sigma``
+    and ``invvar`` the standard deviation of the residuals of the good points is used.
+    """
+    ydata = np.asarray(ydata, dtype=np.float64)
+    ymodel = np.asarray(ymodel, dtype=np.float64)
+    n = ydata.size
+    outmask = np.ones(n, dtype=bool) if outmask is None else np.asarray(outmask, dtype=bool).copy()
+    inm = None if inmask is None else np.asarray(inmask, dtype=bool)
+    if sigma is None and invvar is None:
+        igood = outmask & inm if inm is not None else outmask
+        sigma = float(np.std(ydata[igood] - ymodel[igood], ddof=1)) if igood.sum() > 1 else 0.0
+    ydiff = ydata - ymodel
+    badness = np.zeros(n)
+    use_sigma = sigma is not None and np.any(np.asarray(sigma) != 0)
+    if lower:
+        if use_sigma:
+            qbad = ydiff < -lower * sigma
+            badness += np.maximum(-ydiff / (sigma + (np.asarray(sigma) == 0)), 0) * qbad
+        else:
+            sq = np.sqrt(np.asarray(invvar, dtype=np.float64))
+            qbad = ydiff * sq < -lower
+            badness += np.maximum(-ydiff * sq, 0) * qbad
+    if upper:
+        if use_sigma:
+            qbad = ydiff > upper * sigma
+            badness += np.maximum(ydiff / (sigma + (np.asarray(sigma) == 0)), 0) * qbad
+        else:
+            sq = np.sqrt(np.asarray(invvar, dtype=np.float64))
+            qbad = ydiff * sq > upper
+            badness += np.maximum(ydiff * sq, 0) * qbad
+    if inm is not None:
+        badness *= inm
+    if sticky:
+        badness *= outmask
+    if maxrej:
+        if np.count_nonzero(badness) > maxrej:
+            isort = np.argsort(badness, kind="stable")
+            badness[isort[: n - int(maxrej)]] = 0
+    newmask = badness == 0
+    if inm is not None:
+        newmask &= inm
+    if sticky:
+        newmask &= outmask
+    qdone = bool(np.all(newmask == outmask))
+    return newmask, qdone
 
 
 # ---------------------------------------------------------------------------
@@ -739,12 +1035,14 @@ def trace_gweight(fimage: np.ndarray, xcen: np.ndarray, ycen: np.ndarray, sigma:
 
 
 def trace_crude(fimage: np.ndarray, xstart: np.ndarray, ystart: int, radius: float = 3.0, nave: int = 5,
-                maxerr: float = 0.2, maxshift: float = 0.1, maxshift0: float = 0.5):
+                maxerr: float = 0.2, maxshift: float = 0.1, maxshift0: float = 0.5, return_xerr: bool = False):
     """Port of idlutils ``trace_crude`` (IDL wrapper + C core), no ``invvar`` given.
 
     ``fimage`` is numpy ``[ny, nx]``; traces run along numpy axis 0 starting
-    at row ``ystart``. Returns ``(xset, yset)`` with shape ``(ny, ntrace)``.
+    at row ``ystart``. Returns ``(xset, yset)`` with shape ``(ny, ntrace)``
+    (``(xset, yset, xerr)`` with ``return_xerr``).
     """
+    ystart = int(ystart)
     img = np.asarray(fimage, dtype=F32)
     ny, nx = img.shape
     nave = min(nave, ny)
@@ -781,6 +1079,8 @@ def trace_crude(fimage: np.ndarray, xstart: np.ndarray, ystart: int, radius: flo
     for iy in range(ystart - 1, -1, -1):
         xset[iy], xerr[iy] = step(iy, xset[iy + 1], ms)
     yset = np.repeat(np.arange(ny, dtype=F32)[:, None], ntrace, axis=1)
+    if return_xerr:
+        return xset, yset, xerr
     return xset, yset
 
 

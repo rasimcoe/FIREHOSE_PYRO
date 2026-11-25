@@ -202,7 +202,7 @@ def test_thar_tweak_recovers_velocity(synth):
     for o in ORDERS:
         m = om == o
         ref = wc.read_oh_reference(int(o))
-        bk = ref._bspl.breakpoints
+        bk = ref.fullbkpt.astype(np.float64)
         lam = 10.0 ** logw[m].astype(np.float64)
         sky[m] = ref.value(lam * gamma)
         sub = omask[m]

@@ -85,11 +85,18 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from astropy.io import fits
-from scipy import ndimage
 from scipy.optimize import curve_fit
 
+from firehose_pyro.echelle import _idl_numerics as idl
 from firehose_pyro.echelle.ordermask import ordermask
-from firehose_pyro.echelle.traceset import TraceSet, traceset_table, tracesets_from_table, xy2traceset
+from firehose_pyro.echelle.traceset import (  # noqa: F401  (OStr/Orders IO re-exported for callers)
+    OrderStruct,
+    SlitSet,
+    TraceSet,
+    read_orders,
+    write_orders,
+    xy2traceset,
+)
 
 log = logging.getLogger(__name__)
 
@@ -101,72 +108,18 @@ class TraceError(RuntimeError):
     """Order edges could not be found automatically."""
 
 
-# ============================================================ IDL numerics helpers
+# ============================================================ IDL numerics (shared, see _idl_numerics)
 def idl_median_filter(img: np.ndarray, width: int) -> np.ndarray:
-    """IDL ``median(img, width)`` for odd ``width`` (``djs_median(width=)``, boundary 'none').
-
-    Pixels closer than ``width//2`` to an edge are returned unchanged, as IDL does.
-    """
-    out = np.array(img, copy=True)
-    h = width // 2
-    filt = ndimage.median_filter(img, size=width, mode="nearest")
-    sl = tuple(slice(h, n - h) for n in img.shape)
-    out[sl] = filt[sl]
-    return out
+    """IDL ``median(img, width)`` (``djs_median(width=)``, boundary 'none'): :func:`_idl_numerics.idl_median_filter`."""
+    return idl.idl_median_filter(img, width)
 
 
 def djs_median_reflect_1d(a: np.ndarray, width: int) -> np.ndarray:
-    """idlutils ``djs_median(a, width=w, boundary='reflect')`` for a 1-D array.
-
-    Pads ``ceil(w/2)`` points: reversed on the left, *not* reversed on the right
-    (that is what the 1-D branch of djs_median does), then IDL ``median(bigarr,
-    w, /even)``. For even ``w`` the IDL window of point ``i`` is taken as
-    ``i - w/2 .. i + w/2 - 1`` and the median is the mean of the two middle values.
-    """
-    a = np.asarray(a, dtype=np.float64)
-    n = a.size
-    pad = int(np.ceil(width / 2.0))
-    big = np.concatenate([a[:pad][::-1], a, a[n - pad:]])
-    if width > 1:
-        res = big.copy()
-        h = width // 2
-        hi_off = h if width % 2 else h - 1
-        for i in range(h, big.size - h):          # IDL leaves the outer width//2 points unchanged
-            res[i] = np.median(big[i - h:i + hi_off + 1])
-        big = res
-    return big[pad:pad + n]
+    """idlutils ``djs_median(a, width=w, boundary='reflect')`` of a 1-D array, in float64 (:func:`idl.djs_median`)."""
+    return idl.djs_median(np.asarray(a, dtype=np.float64), width)
 
 
-def _idl_interpol(v, x, u):
-    """IDL ``interpol(v, x, u)`` (linear; extrapolates from the end segments)."""
-    s = np.clip(np.searchsorted(x, u, side="right") - 1, 0, len(x) - 2)
-    return v[s] + (u - x[s]) * (v[s + 1] - v[s]) / (x[s + 1] - x[s])
-
-
-def djs_maskinterp(yval: np.ndarray, mask: np.ndarray, axis: int) -> np.ndarray:
-    """idlutils ``djs_maskinterp`` (no ``xval``, no ``/const``) along numpy ``axis``.
-
-    IDL ``iaxis=0`` (along x) is numpy ``axis=1``; ``iaxis=1`` is ``axis=0``.
-    Masked points are linearly interpolated from the unmasked ones, and
-    extrapolated linearly beyond the first/last good point.
-    """
-    y = np.moveaxis(np.array(yval, copy=True), axis, -1)
-    m = np.moveaxis(np.asarray(mask, dtype=bool), axis, -1)
-    idx = np.arange(y.shape[-1])
-    for i in range(y.shape[0]):
-        bad = m[i]
-        nbad = int(bad.sum())
-        if nbad == 0:
-            continue
-        ngood = y.shape[-1] - nbad
-        if ngood == 0:
-            continue
-        if ngood == 1:
-            y[i] = y[i][~bad][0]
-            continue
-        igood = idx[~bad]
-        y[i, bad] = _idl_interpol(y[i, igood].astype(np.float64), igood, idx[bad])
-    return np.moveaxis(y, -1, axis)
+djs_maskinterp = idl.djs_maskinterp
 
 
 def sawtooth_kernel(ksize: int) -> np.ndarray:
@@ -176,187 +129,27 @@ def sawtooth_kernel(ksize: int) -> np.ndarray:
 
 
 def idl_convol_rows(img: np.ndarray, kern: np.ndarray) -> np.ndarray:
-    """IDL ``convol(img, kern, /center, /edge_truncate)`` with a 1-D kernel (acts along IDL x = numpy axis 1).
-
-    Centered IDL CONVOL is a correlation: ``R[t] = sum_i A[t + i - m//2] K[i]``,
-    with indices clamped to the array (``/edge_truncate``).
-    """
-    m = kern.size
-    nx = img.shape[1]
-    out = np.zeros(img.shape, dtype=np.float64)
-    a = np.asarray(img, dtype=np.float64)
-    for i in range(m):
-        idx = np.clip(np.arange(nx) + i - m // 2, 0, nx - 1)
-        out += kern[i] * a[:, idx]
-    return out
+    """IDL ``convol(img, kern, /center, /edge_truncate)`` with a 1-D kernel along IDL x (numpy axis 1), float64."""
+    return idl.convol(np.asarray(img, dtype=np.float64), np.asarray(kern)[None, :])
 
 
 def iterstat_sigma(x: np.ndarray, sigrej: float = 3.0, maxiter: int = 10) -> float:
     """``djsig`` = sigma from idlutils ``djs_iterstat`` (no invvar)."""
-    x = np.asarray(x, dtype=np.float64).ravel()
-    n = x.size
-    if n < 2:
-        return 0.0
-    mask = np.ones(n, dtype=bool)
-    fmean = x.mean()
-    fsig = np.sqrt(np.sum((x - fmean) ** 2) / (n - 1))
-    ngood, nlast, it = n, -1, 1
-    while it < maxiter and nlast != ngood and ngood >= 2:
-        nlast = ngood
-        mask = (x > fmean - sigrej * fsig) & (x < fmean + sigrej * fsig)
-        ngood = int(mask.sum())
-        if ngood >= 2:
-            fmean = x[mask].mean()
-            fsig = np.sqrt(np.sum((x[mask] - fmean) ** 2) / (ngood - 1))
-        it += 1
-    return float(fsig)
+    return float(idl.djs_iterstat(x, sigrej=sigrej, maxiter=maxiter)[2])
 
 
-# ============================================================ idlutils tracing (C ports)
-def _recenter_fweight(img, invvar, radius, xinit, ycen):
-    """Vectorized ``recenter_fweight`` (idlutils ``src/trace/evilmath.c``).
-
-    ``img``/``invvar``: (ny, nx); ``xinit``, ``ycen``: same-shape arrays.
-    Returns ``(xcen, xerr)``; ``xerr = 999`` where recentering failed.
-    """
-    nx = img.shape[1]
-    xinit = np.asarray(xinit, dtype=np.float64)
-    ycen = np.asarray(ycen, dtype=np.int64)
-    radius = np.broadcast_to(np.asarray(radius, dtype=np.float64), xinit.shape)
-    ok = (xinit > radius - 0.5) & (xinit < nx - 0.5 - radius)
-    xs = np.where(ok, xinit, radius + 1.0)              # dummy safe values where not ok
-    x1 = xs - radius + 0.5
-    x2 = xs + radius + 0.5
-    ix1 = np.floor(x1).astype(np.int64)
-    ix2 = np.floor(x2).astype(np.int64)
-    npix = ix2 - ix1 + 1
-    nmax = int(npix.max()) if npix.size else 0
-    sumw = np.zeros_like(xs)
-    sumxw = np.zeros_like(xs)
-    qbad = np.zeros(xs.shape, dtype=bool)
-    weights = []
-    for ii in range(nmax):
-        col = ix1 + ii
-        valid = ii < npix
-        w = np.where(ii == 0, 1.0 + ix1 - x1, np.where(ii == npix - 1, x2 - ix2, 1.0))
-        w = np.where(valid, w, 0.0)
-        c = np.clip(col, 0, nx - 1)
-        f = img[ycen, c]
-        iv = invvar[ycen, c]
-        sumw += w * f
-        sumxw += w * f * (col - xs)
-        qbad |= valid & (iv <= 0)
-        weights.append((w, c, col, iv))
-    good = ok & (sumw > 0) & ~qbad
-    with np.errstate(divide="ignore", invalid="ignore"):
-        xcen = np.where(good, sumxw / sumw + xs, xinit)
-        sumsxsx = np.zeros_like(xs)
-        for w, _c, col, iv in weights:
-            sumsxsx += np.where(w > 0, (col - xcen) ** 2 * w * w / (sumw * sumw * np.where(iv > 0, iv, 1.0)), 0.0)
-        xerr = np.where(good, np.sqrt(sumsxsx), 999.0)
-    out = (xcen > xinit + radius + 0.5) | (xcen < xinit - radius - 0.5)
-    xcen = np.where(out, xinit, xcen)
-    xerr = np.where(out, 999.0, xerr)
-    return xcen, xerr
-
-
-def trace_fweight(img, xcen, ycen, radius=3.0, invvar=None):
-    """Port of idlutils ``trace_fweight`` (C version): flux-weighted recentering, boxcar half-width ``radius``."""
-    img = np.asarray(img, dtype=np.float64)
-    if invvar is None:
-        invvar = np.ones_like(img)
-    return _recenter_fweight(img, invvar, radius, xcen, ycen)
-
-
-def trace_gweight(img, xcen, ycen, sigma=1.0, invvar=None):
-    """Port of idlutils ``trace_gweight`` (C version, ``src/trace/trace_gweight.c``): Gaussian-weighted centroid.
-
-    The Gaussian is integrated over each pixel with 5 sub-samples (the float32
-    loop ``frac = -0.4, -0.2, ~0, 0.2, 0.4``). Returns ``(xnew, xerr)``.
-    """
-    img = np.asarray(img, dtype=np.float64)
-    nx = img.shape[1]
-    if invvar is None:
-        invvar = np.ones_like(img)
-    xcen = np.asarray(xcen, dtype=np.float64)
-    ycen = np.asarray(ycen, dtype=np.int64)
-    fracs, fr = [], np.float32(-0.4)
-    while fr < np.float32(0.5):
-        fracs.append(float(fr))
-        fr = np.float32(fr + np.float32(0.2))
-    denom = 1.0 / np.sqrt(2.0 * 3.1416 * sigma * sigma)
-    lower = np.trunc(xcen - 3.0 * sigma).astype(np.int64)
-    upper = np.trunc(xcen + 3.0 * sigma).astype(np.int64) + 1
-    ok = (lower >= 0) & (upper < nx)
-    nmax = int((upper - lower).max()) + 1
-    mean = np.zeros_like(xcen)
-    weight = np.zeros_like(xcen)
-    meanvar = np.zeros_like(xcen)
-    bad = np.zeros(xcen.shape, dtype=bool)
-    for k in range(nmax):
-        i = lower + k
-        valid = ok & (i <= upper)
-        c = np.clip(i, 0, nx - 1)
-        iv = invvar[ycen, c]
-        f = img[ycen, c]
-        s = np.zeros_like(xcen)
-        for frac in fracs:
-            fact = (xcen + frac - i) / sigma
-            s += np.exp(-0.5 * fact * fact)
-        prof = 0.2 * s * denom
-        use = valid & (iv > 0)
-        mean += np.where(use, prof * f * i, 0.0)
-        weight += np.where(use, prof * f, 0.0)
-        meanvar += np.where(use, prof * prof * (i - xcen) ** 2 / np.where(iv > 0, iv, 1.0), 0.0)
-        bad |= valid & ~(iv > 0)
-    good = ok & (weight > 0) & ~bad
-    with np.errstate(divide="ignore", invalid="ignore"):
-        xnew = np.where(good, mean / weight, xcen)
-        xerr = np.where(good, np.sqrt(meanvar) / weight, 999.0)
-    return xnew, xerr
+trace_fweight = idl.trace_fweight
+trace_gweight = idl.trace_gweight
 
 
 def trace_crude(img, xstart, ystart, radius=3.0, nave=5, maxerr=0.2, maxshift=0.1, maxshift0=0.5):
-    """Port of idlutils ``trace_crude`` (C version) without ``invvar``/``nmed``.
+    """idlutils ``trace_crude`` (:func:`_idl_numerics.trace_crude`) with traces as rows.
 
-    The image is boxcar-averaged over ``nave`` rows with inverse-variance weights
-    ``1/max(img, 1)``; each trace is recentered (``recenter_fweight``) at row
-    ``ystart`` (shift clamped to ``maxshift0``) and then followed row by row up
-    and down, each step clamped to ``maxshift`` and applied only if the
-    centroid error is below ``maxerr``. Returns ``(xset, xerr)`` with shape ``(ntrace, ny)``.
+    Returns ``(xset, xerr)`` with shape ``(ntrace, ny)``.
     """
-    imgtemp = np.asarray(img, dtype=np.float32).astype(np.float64)
-    ny, nx = imgtemp.shape
-    invtemp = 1.0 / np.maximum(imgtemp, 1.0)
-    nave = min(nave, ny)
-    if nave > 1:
-        imgconv = ndimage.uniform_filter1d(imgtemp * invtemp, nave, axis=0, mode="nearest") * nave
-        invtemp = ndimage.uniform_filter1d(invtemp, nave, axis=0, mode="nearest") * nave
-        bad = invtemp == 0
-        invtemp[bad] = 1.0
-        imgconv[bad] = imgtemp[bad]
-        imgtemp = imgconv / invtemp
-    xstart = np.atleast_1d(np.asarray(xstart, dtype=np.float32)).astype(np.float64)
-    ntrace = xstart.size
-    ys = np.broadcast_to(np.asarray(ystart, dtype=np.float64), (ntrace,)).astype(np.int64)
-    xset = np.zeros((ntrace, ny))
-    xerr = np.zeros((ntrace, ny))
-
-    def step(xinit, iy, maxs):
-        xfit, xe = _recenter_fweight(imgtemp, invtemp, radius, xinit, iy)
-        shift = np.where((xe < maxerr) & (xe != 0), np.clip(xfit - xinit, -maxs, maxs), 0.0)
-        return xinit + shift, xe
-
-    # Traces are independent; those sharing a start row are followed together.
-    for y0 in np.unique(ys):
-        t = np.nonzero(ys == y0)[0]
-        x, e = step(xstart[t], np.full(t.size, y0), maxshift0)
-        xset[t, y0], xerr[t, y0] = x, e
-        for iy in range(y0 + 1, ny):
-            xset[t, iy], xerr[t, iy] = step(xset[t, iy - 1], np.full(t.size, iy), maxshift)
-        for iy in range(y0 - 1, -1, -1):
-            xset[t, iy], xerr[t, iy] = step(xset[t, iy + 1], np.full(t.size, iy), maxshift)
-    return xset, xerr
+    xset, _, xerr = idl.trace_crude(img, xstart, int(ystart), radius=radius, nave=nave, maxerr=maxerr,
+                                    maxshift=maxshift, maxshift0=maxshift0, return_xerr=True)
+    return xset.T.astype(np.float64), xerr.T.astype(np.float64)
 
 
 # ============================================================ xidl long_find_nminima
@@ -554,65 +347,6 @@ def _pair_edges_robust(front, back, mid_line, nord, min_order_width, max_order_w
     return np.array(pf, dtype=np.int64), np.array(pb, dtype=np.int64)
 
 
-# ============================================================ order structure (OStr)
-@dataclass
-class OrderStruct:
-    """``ordr_str`` rows written by ``fire_traceorders`` (one per order, order 31 first).
-
-    Array columns keep the IDL lengths: LHEDG/RHEDG/ARC_M 2048, PROFILE0/1 251, LHC/RHC 6.
-    """
-    order: np.ndarray
-    lhedg: np.ndarray
-    rhedg: np.ndarray
-    lhc: np.ndarray
-    rhc: np.ndarray
-    flg_anly: np.ndarray = field(default=None)
-    xcen: np.ndarray = field(default=None)
-    ycen: np.ndarray = field(default=None)
-    ymin: np.ndarray = field(default=None)
-    ymax: np.ndarray = field(default=None)
-    lcen: np.ndarray = field(default=None)
-    arc_m: np.ndarray = field(default=None)
-    profile0: np.ndarray = field(default=None)
-    profile1: np.ndarray = field(default=None)
-
-    def __post_init__(self):
-        n = len(self.order)
-        ny = self.lhedg.shape[1]
-        defaults = dict(flg_anly=np.zeros(n, np.int16), xcen=np.zeros(n, np.float32),
-                        ycen=np.full(n, 1024.0, np.float32), ymin=np.zeros(n, np.int32),
-                        ymax=np.full(n, 2048, np.int32), lcen=np.zeros(n, np.int32),
-                        arc_m=np.zeros((n, ny), np.float32), profile0=np.zeros((n, 251), np.float32),
-                        profile1=np.zeros((n, 251), np.float32))
-        for k, v in defaults.items():
-            if getattr(self, k) is None:
-                setattr(self, k, v)
-
-    _COLS = (("ORDER", "I", "order"), ("FLG_ANLY", "I", "flg_anly"), ("XCEN", "E", "xcen"),
-             ("YCEN", "E", "ycen"), ("YMIN", "J", "ymin"), ("YMAX", "J", "ymax"), ("LCEN", "J", "lcen"),
-             ("LHEDG", None, "lhedg"), ("RHEDG", None, "rhedg"), ("ARC_M", None, "arc_m"),
-             ("PROFILE0", None, "profile0"), ("PROFILE1", None, "profile1"), ("LHC", None, "lhc"),
-             ("RHC", None, "rhc"))
-
-    def write(self, path: str | os.PathLike, overwrite: bool = True) -> None:
-        """Write with the ``mwrfits`` layout of ``OStr_fire_*.fits`` (empty primary + one table)."""
-        cols = []
-        for name, fmt, attr in self._COLS:
-            arr = np.asarray(getattr(self, attr))
-            if fmt is None:
-                fmt = f"{arr.shape[1]}E"
-                arr = arr.astype(np.float32)
-            cols.append(fits.Column(name, fmt, array=arr))
-        fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns(cols)]).writeto(path, overwrite=overwrite)
-
-    @classmethod
-    def read(cls, path: str | os.PathLike) -> OrderStruct:
-        with fits.open(path) as h:
-            d = h[1].data
-            kw = {attr: np.array(d[name]) for name, _f, attr in cls._COLS}
-        return cls(**kw)
-
-
 # ============================================================ fire_traceorders
 @dataclass
 class TraceResult:
@@ -760,31 +494,6 @@ def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 12
     if chk is not None:
         chk(image, pl.eval(), pr.eval())
     return TraceResult((pl, pr), left_set, right_set, ostr, xstart, xend, fsum, cimg, archive_match=match)
-
-
-# ============================================================ Orders file I/O
-def write_orders(path: str | os.PathLike, omask: np.ndarray, tset_slits: Sequence[TraceSet],
-                 header: fits.Header | None = None, flats: Sequence[str] | None = None) -> None:
-    """Write ``Orders_*.fits``: ext0 int16 order mask, ext1 the 2-row trace-set table (``mwrfits`` layout).
-
-    ``fire_findslits`` also adds FLATS/NFLATS cards to the primary header.
-    """
-    hdr = fits.Header() if header is None else header.copy()
-    for k in ("SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "EXTEND", "BZERO", "BSCALE"):
-        hdr.remove(k, ignore_missing=True, remove_all=True)
-    if flats:
-        hdr["FLATS"] = ",".join(os.path.basename(f) for f in flats)
-        hdr["NFLATS"] = len(flats)
-    prim = fits.PrimaryHDU(np.asarray(omask, dtype=np.int16), header=hdr)
-    fits.HDUList([prim, traceset_table(list(tset_slits))]).writeto(path, overwrite=True)
-
-
-def read_orders(path: str | os.PathLike) -> tuple[np.ndarray, tuple[TraceSet, TraceSet]]:
-    """Read ``Orders_*.fits`` (IDL- or Python-written): ``(ordermask (ny, nx) int16, (left, right))``."""
-    with fits.open(path) as h:
-        omask = np.asarray(h[0].data, dtype=np.int16)
-        ts = tracesets_from_table(h[1].data)
-    return omask, (ts[0], ts[1])
 
 
 # ============================================================ fire_findslits

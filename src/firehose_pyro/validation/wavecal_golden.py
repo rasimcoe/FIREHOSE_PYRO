@@ -26,7 +26,9 @@ import numpy as np
 from astropy.io import fits
 
 from firehose_pyro.echelle import wavecal as wc
+from firehose_pyro.echelle._idl_numerics import flegendre
 from firehose_pyro.echelle.arcfit import FitStr, _basis
+from firehose_pyro.echelle.ordermask import slits2x
 
 C_KMS = wc.C_KMS
 
@@ -67,24 +69,9 @@ def recover_piximg(logwave: np.ndarray, orderimg: np.ndarray, sol: wc.ArcSolutio
     return pix.astype(np.float32)
 
 
-def slit_fraction(tset: dict) -> np.ndarray:
-    """Port of xidl ``long_slits2x``: fractional position across each order (numpy ``[y, x]``)."""
-    nx, ny = (int(v) for v in tset["dims"][0])
-    xmin, xmax = tset["xmin"][0], tset["xmax"][0]
-    xpos = np.arange(ny, dtype=np.float32) + xmin
-    xvec = (np.float32(2.0) * (xpos - np.float32(0.5) * (xmin + xmax)) / (xmax - xmin)).astype(np.float32)
-    leg = wc._flegendre(xvec.astype(np.float64), tset["coeff"].shape[2])
-    xx1 = tset["coeff"][0] @ leg.T
-    xx2 = tset["coeff"][1] @ leg.T
-    ximg = np.zeros((ny, nx), np.float32)
-    for s in range(xx1.shape[0]):
-        a = np.clip(np.clip(np.ceil(xx1[s]).astype(int), 0, None), None, nx - 1)
-        b = np.clip(np.clip(np.floor(xx2[s]).astype(int), None, nx - 1), 0, None)
-        for iy in range(ny):
-            if b[iy] >= a[iy]:
-                ximg[iy, a[iy]:b[iy] + 1] = ((np.arange(b[iy] - a[iy] + 1, dtype=np.float32) + a[iy]
-                                              - np.float32(xx1[s, iy])) / np.float32(xx2[s, iy] - xx1[s, iy]))
-    return ximg
+def slit_fraction(tset) -> np.ndarray:
+    """xidl ``long_slits2x``: fractional position across each order (numpy ``[y, x]``)."""
+    return slits2x(wc._as_slitset(tset))[0]
 
 
 DEG_LADDER = ((3, 2), (4, 2), (3, 3), (4, 3), (5, 3), (6, 3), (8, 3), (8, 4), (10, 4))
@@ -112,7 +99,7 @@ def smooth_piximg(piximg: np.ndarray, orderimg: np.ndarray, tset: dict, deg: tup
         def design(mask, d):
             t = 2.0 * rows[mask] / (piximg.shape[0] - 1) - 1.0
             y = 2.0 * ximg[mask].astype(np.float64) - 1.0
-            bt, by = wc._flegendre(t, d[0]), wc._flegendre(y, d[1])
+            bt, by = flegendre(t, d[0]), flegendre(y, d[1])
             return (bt[:, :, None] * by[:, None, :]).reshape(t.size, -1)
 
         b = piximg[m].astype(np.float64)

@@ -1,7 +1,7 @@
 """Pixel-image regression against IDL ``redux/Flat/piximg_flats_*.fits`` (skipped unless FIREHOSE_GOLDEN is set).
 
 Provenance of the reference (worked out from the code and the products, see
-``echelle/tilts.py`` and ``_tilts_slits.SlitEdges.from_ostr``):
+``echelle/tilts.py`` and ``_tilts_slits.SlitSet.from_ostr``):
 
 * ``fire_makeflat`` (run from the GUI, ``arcfile = scifile =`` the "Slit Tilt
   File") calls ``fire_makescipix(arcimg, tset_slits, arc2=arcimg)`` on an
@@ -24,8 +24,8 @@ import pytest
 from astropy.io import fits
 
 from firehose_pyro.echelle import tilts
-from firehose_pyro.echelle._tilts_slits import SlitEdges
 from firehose_pyro.echelle.proc import proc
+from firehose_pyro.echelle.traceset import SlitSet
 from firehose_pyro.validation.golden import golden_root
 
 NIGHTS = [("1", "fire_1002.fits", "1010", "1003to1010"),
@@ -49,7 +49,7 @@ pytestmark = pytest.mark.golden
 def test_piximg_matches_idl(night, frame, ofile, pfile):
     b = _bundle()
     flat = b / "redux" / "Flat"
-    slits = SlitEdges.from_ostr(flat / f"OStr_fire_{ofile}.fits")
+    slits = SlitSet.from_ostr(flat / f"OStr_fire_{ofile}.fits")
     img = proc(str(b / "raw" / frame)).flux
     res = tilts.makescipix(img, slits, arc2=img)
     gold = fits.getdata(flat / f"piximg_flats_{pfile}.fits")

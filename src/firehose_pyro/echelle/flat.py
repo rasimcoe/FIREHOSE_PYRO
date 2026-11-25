@@ -7,11 +7,13 @@ Ports, all from the legacy FIREHOSE repo unless noted:
 - ``Flat/fire_superflat.pro`` -> :func:`superflat` (used when only one pixel-flat frame is given)
 - ``Flat/fire_combine_flats.pro`` -> :func:`combine_flats`
 - ``Flat/fire_scattlight.pro`` -> :func:`scattlight`
-- ``Flat/fire_ordermask.pro`` -> :func:`fire_ordermask`
-- xidl ``long_slits2mask``, ``long_slits2x``; idlutils ``traceset2xy``, ``xy2traceset``/``func_fit``,
-  ``djs_median`` (1-D, ``boundary='reflect'``), ``djs_avsigclip`` (C ``arravsigmask.c``),
-  ``djs_maskinterp``, ``djs_reject``, ``bspline_iterfit``/``bspline_bkpts``; mpfit ``gauss1``/``gauss2``;
-  IDL ``convol(/edge_truncate)``.
+- ``Flat/fire_ordermask.pro`` -> :func:`fire_ordermask` (wrapper of :func:`firehose_pyro.echelle.ordermask.ordermask`)
+- shared ports used here: xidl ``long_slits2mask``/``long_slits2x`` (:mod:`~firehose_pyro.echelle.ordermask`);
+  idlutils ``traceset2xy`` (:mod:`~firehose_pyro.echelle.traceset`); ``djs_median`` (1-D,
+  ``boundary='reflect'``), ``djs_avsigclip`` (C ``arravsigmask.c``), ``djs_maskinterp``,
+  ``bspline_iterfit``/``bspline_bkpts``, IDL ``convol(/edge_truncate)`` (:mod:`~firehose_pyro.echelle._idl_numerics`).
+  Local: ``xy2traceset``/``func_fit`` with upper/lower rejection for many rows at once
+  (:func:`_legendre_fit_rows`), mpfit ``gauss1``/``gauss2``.
 
 Axis order: IDL ``img[x, y]`` is numpy ``img[y, x]``. Images here are in the processed
 orientation of :func:`firehose_pyro.echelle.proc.proc`: numpy axis 0 is the spectral
@@ -19,8 +21,7 @@ direction (IDL y), axis 1 is spatial (IDL x). Trace sets are evaluated at every 
 ``y = 0..2047`` and give the spatial (x) position of each slit edge.
 
 Inputs follow stage isolation: the order trace set (``Orders_XXXX.fits`` ext 1) and the
-pixel image (``piximg_flats_*.fits``) come from earlier stages; small readers for them are
-at the end of this module (:func:`read_orders`, :func:`read_piximg`).
+pixel image (``piximg_flats_*.fits``) come from earlier stages (:func:`read_orders`, :func:`read_piximg`).
 
 Behavior kept from IDL (flagged for the owner, not "fixed"):
 
@@ -65,15 +66,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from functools import cache
 
 import numpy as np
 from astropy.io import fits
 from scipy import ndimage
 
+from firehose_pyro.echelle import _idl_numerics as idl
+from firehose_pyro.echelle import ordermask as _om
+from firehose_pyro.echelle import traceset as _ts
 from firehose_pyro.echelle.proc import gain_and_rnoise, proc
-from firehose_pyro.paths import data_path
-from firehose_pyro.pypeit_adapter import BSpline
+from firehose_pyro.echelle.traceset import SlitSet
+from firehose_pyro.echelle.traceset import TraceSet as _TS
 
 log = logging.getLogger(__name__)
 
@@ -84,196 +87,35 @@ Callback = Callable[[str, dict], None]   # optional CHK hook: (event, payload)
 
 
 # --------------------------------------------------------------------------------------
-# Trace sets (idlutils traceset2xy) and the slit-mask helpers (xidl long_slits2*)
+# Trace sets and slit geometry: shared implementations (traceset, ordermask, _idl_numerics)
 # --------------------------------------------------------------------------------------
-@dataclass(frozen=True)
-class TraceSet:
-    """Two-sided slit trace set ``tset_slits`` (IDL 2-element struct array).
-
-    ``coeff[side, slit, k]`` is IDL ``tset_slits[side].COEFF[k, slit]`` (side 0 = left edge).
-    ``xmin``/``xmax`` are float32 as in the FITS file; ``dims`` is IDL ``DIMS`` = (nx, ny).
-    """
-    coeff: np.ndarray
-    xmin: float = 0.0
-    xmax: float = 2047.0
-    func: str = "legendre"
-    dims: tuple[int, int] = (2048, 2048)
-
-    @property
-    def nslit(self) -> int:
-        return self.coeff.shape[1]
-
-    def shifted(self, left: float | np.ndarray = 0.0, right: float | np.ndarray = 0.0) -> TraceSet:
-        """Copy with ``left``/``right`` added to the constant coefficient of each side."""
-        c = self.coeff.copy()
-        c[0, :, 0] += left
-        c[1, :, 0] += right
-        return replace(self, coeff=c)
+TraceSet = SlitSet   # two-sided ``tset_slits``: coeff[side, slit, k] (kept name for this stage's callers)
+slits2mask = _om.slits2mask
+slits2x = _om.slits2x
 
 
-def _flegendre32(x: np.ndarray, m: int) -> np.ndarray:
-    """Legendre basis ``[len(x), m]`` by the standard recurrence, in float32 like IDL ``flegendre``."""
-    x = x.astype(np.float32)
-    leg = np.empty((x.size, m), dtype=np.float32)
-    leg[:, 0] = 1.0
-    if m > 1:
-        leg[:, 1] = x
-    for j in range(2, m):
-        leg[:, j] = (np.float32(2 * j - 1) * x * leg[:, j - 1] - np.float32(j - 1) * leg[:, j - 2]) / np.float32(j)
-    return leg
+def traceset2xy(tset: SlitSet, side: int) -> np.ndarray:
+    """idlutils ``traceset2xy`` for one side: x position ``[ny, nslit]`` (float32) at rows 0..ny-1."""
+    return tset.side(side).eval().T
 
 
-def traceset2xy(tset: TraceSet, side: int) -> np.ndarray:
-    """idlutils ``traceset2xy`` for one side: x position ``[ny, nslit]`` (float32) at rows 0..ny-1.
-
-    As in IDL, ``xpos``, the normalized coordinate and the Legendre basis are float32 and the
-    double-precision result is stored back into a float32 array.
-    """
-    if tset.func != "legendre":
-        raise NotImplementedError(f"trace function {tset.func!r}")
-    xmin, xmax = np.float32(tset.xmin), np.float32(tset.xmax)
-    ny = int(xmax - xmin + 1)
-    xpos = np.arange(ny, dtype=np.float32) + xmin
-    xmid = np.float32(0.5) * (xmin + xmax)
-    xvec = np.float32(2.0) * (xpos - xmid) / (xmax - xmin)
-    leg = _flegendre32(xvec, tset.coeff.shape[2]).astype(np.float64)
-    return (leg @ tset.coeff[side].T).astype(np.float32)
-
-
-def _idl_round(x: np.ndarray) -> np.ndarray:
-    """IDL ``round``: half away from zero."""
-    return (np.sign(x) * np.floor(np.abs(x) + 0.5)).astype(np.int64)
-
-
-def slits2mask(tset: TraceSet, xshift: float = 0.0) -> np.ndarray:
-    """xidl ``long_slits2mask``: image of slit numbers (1-based, 0 = no slit), int16 ``[ny, nx]``."""
-    if xshift:
-        tset = tset.shifted(xshift, xshift)
-    nx, ny = tset.dims
-    xx1, xx2 = traceset2xy(tset, 0), traceset2xy(tset, 1)
-    mask = np.zeros((ny, nx), dtype=np.int16)
-    cols = np.arange(nx)[None, :]
-    for islit in range(tset.nslit):           # later slits overwrite earlier ones, as in IDL
-        x1 = np.maximum(_idl_round(xx1[:, islit]), 0)[:, None]
-        x2 = np.minimum(_idl_round(xx2[:, islit]), nx - 1)[:, None]
-        mask[(cols >= x1) & (cols <= x2)] = islit + 1
-    return mask
-
-
-def slits2x(tset: TraceSet, tol_edg: float | Sequence[float] = 3) -> tuple[np.ndarray, np.ndarray]:
-    """xidl ``long_slits2x``: fractional slit position ``ximg`` (float32) and ``edgmask`` (bool).
-
-    ``ximg`` is set only on ``ceil(left) <= x <= floor(right)``; ``edgmask`` flags slit-mask
-    pixels closer than ``tol_edg`` pixels to either edge (including the pixels left at
-    ``ximg = 0``).
-    """
-    tol = np.broadcast_to(np.asarray(tol_edg, dtype=float), (2,))
-    nx, ny = tset.dims
-    xx1, xx2 = traceset2xy(tset, 0), traceset2xy(tset, 1)
-    ximg = np.zeros((ny, nx), dtype=np.float32)
-    pixleft = np.zeros((ny, nx), dtype=np.float32)
-    pixright = np.zeros((ny, nx), dtype=np.float32)
-    colf = np.arange(nx, dtype=np.float32)[None, :]
-    for islit in range(tset.nslit):
-        x1, x2 = xx1[:, islit:islit + 1], xx2[:, islit:islit + 1]
-        xsize = x2 - x1
-        if np.any(xsize <= 0):
-            raise ValueError(f"long_slits2x: slit {islit + 1} has non-positive width")
-        ix1 = np.minimum(np.maximum(np.ceil(x1), 0), nx - 1)
-        ix2 = np.maximum(np.minimum(np.floor(x2), nx - 1), 0)
-        sel = (colf >= ix1) & (colf <= ix2)
-        left = np.broadcast_to(colf - x1, sel.shape)
-        ximg[sel] = (left / xsize)[sel]
-        pixleft[sel] = left[sel]
-        pixright[sel] = np.broadcast_to(x2 - colf, sel.shape)[sel]
-    slitmask = slits2mask(tset)
-    edgmask = (slitmask > 0) & ((pixleft < tol[0]) | (pixright < tol[1]))
-    return ximg, edgmask
-
-
-ARCHIVE_SHIFT = 34   # fire_ordermask.pro @ 650b720; the Jan 2019 golden products need 44 (see module doc)
+ARCHIVE_SHIFT = _om.ARCHIVE_SHIFT   # fire_ordermask.pro @ 650b720 (34); the Jan 2019 golden products need 44
 TWEAK_LEVEL = 0.9    # superflat /TWEAK threshold @ 650b720; the Jan 2019 golden products need 0.8
 
 
-@cache
-def _archive_wave(shift: int = ARCHIVE_SHIFT) -> np.ndarray:
-    """``shift(10^fire_wvmap_archive, shift, 0)`` as numpy ``[y, x]`` (shift along IDL x)."""
-    arc = fits.getdata(data_path("calib/fire_wvmap_archive.fits.gz")).astype(np.float64)
-    out = np.roll(10.0 ** arc, shift, axis=1)
-    out.flags.writeable = False
-    return out
-
-
-def fire_ordermask(tset: TraceSet, fsr: bool = True, cryo_factor: float = 0.9875, width: float = 0.8,
-                   left_pad: float = 0.0, right_pad: float = 0.0, archive_shift: int = ARCHIVE_SHIFT) -> np.ndarray:
-    """Port of ``Flat/fire_ordermask.pro``: order-number image (int16, 0 = no order).
-
-    With ``fsr`` each order is cut to the rows whose archived wavelength along the slit
-    center lies within ``width`` free spectral ranges of the (cryo-corrected) blaze
-    wavelength. Hard-wired cuts on orders 29 and 30 follow IDL. ``archive_shift`` is the
-    x shift (pixels) applied to the archived wavelength map (IDL: 34 in the current source,
-    44 in a commented-out line; the Jan 2019 reduction used 44).
-    """
-    nx, ny = tset.dims
-    tmp = tset.shifted(-left_pad, right_pad) if (left_pad or right_pad) else tset
-    om = slits2mask(tmp).astype(np.int16)
-    om[om > 0] = 32 - om[om > 0]
-    yarr = np.broadcast_to(np.arange(ny, dtype=np.float32)[:, None], (ny, nx))
-    if fsr:
-        arc = _archive_wave(int(archive_shift))
-        lpm = np.float32(54.49) / np.float32(1000.0)
-        blaze = np.float32(46.0) * np.float32(3.14159) / np.float32(180.0)
-        orders = np.arange(11, 32)
-        lam0 = (np.float32(2) / lpm * np.sin(blaze)) / orders.astype(np.float32) * np.float32(10000.0)
-        lam0 = (lam0 * np.float32(cryo_factor)).astype(np.float32)
-        fsr_ = (lam0 / orders.astype(np.float32)).astype(np.float32)
-        mid = (traceset2xy(tset, 0) + traceset2xy(tset, 1)) / np.float32(2.0)
-        rows = np.arange(ny)
-        for ord_ in orders:
-            lam_min = np.float32(lam0[ord_ - 11] - np.float32(width) * fsr_[ord_ - 11])
-            lam_max = np.float32(lam0[ord_ - 11] + np.float32(width) * fsr_[ord_ - 11])
-            xi = np.clip(np.trunc(mid[:, 31 - ord_]).astype(np.int64), 0, nx - 1)  # IDL float subscript
-            waves = arc[rows, xi]
-            gd = np.nonzero((waves > lam_min) & (waves < lam_max))[0]
-            if gd.size == 0:
-                raise RuntimeError(f"fire_ordermask: mask error for order {ord_}")
-            om[(om == ord_) & ((yarr > gd.max()) | (yarr < gd.min()))] = 0
-    else:
-        om[(om == 31) & ~(yarr > 660.0)] = 0
-    om[(om == 30) & ~(yarr > 317.0)] = 0
-    om[(om == 29) & ~(yarr > 49.0)] = 0
-    return om
+def fire_ordermask(tset: SlitSet, fsr: bool = True, cryo_factor: float = 0.9875, width: float = 0.8,
+                   left_pad: float = 0.0, right_pad: float = 0.0, archive_shift: int | str = ARCHIVE_SHIFT
+                   ) -> np.ndarray:
+    """``Flat/fire_ordermask.pro`` with ``/FSR`` by default (:func:`firehose_pyro.echelle.ordermask.ordermask`)."""
+    return _om.ordermask(tset, fsr=fsr, cryo_factor=cryo_factor, width=width, left_pad=left_pad,
+                         right_pad=right_pad, archive_shift=archive_shift)
 
 
 # --------------------------------------------------------------------------------------
-# idlutils numerics
+# idlutils numerics (shared implementations in _idl_numerics)
 # --------------------------------------------------------------------------------------
-def djs_median_reflect(arr: np.ndarray, width: int) -> np.ndarray:
-    """idlutils ``djs_median(arr, width=width, boundary='reflect')`` for a 1-D vector.
-
-    IDL pads with ``ceil(width/2)`` values: the reversed first values on the left and the
-    last values *in their original order* on the right (an idlutils quirk), then runs
-    ``median(pad, width, /even)``.
-    """
-    a = np.asarray(arr)
-    n = a.size
-    width = int(width)
-    if width <= 1 or n == 1:
-        return a.copy()
-    pad = int(np.ceil(width / 2.0))
-    if pad > n:
-        raise ValueError("djs_median: width larger than twice the vector length")
-    big = np.concatenate([a[:pad][::-1], a, a[n - pad:]])
-    if width % 2:
-        med = ndimage.median_filter(big, size=width, mode="nearest")
-    else:
-        # IDL median(x, w, /EVEN) for even w: mean of the two middle values of x[i-w/2 : i+w/2-1]
-        # (verified against the golden pixel flats: orders with even widths match to 1e-6 only so).
-        h = width // 2
-        lo = ndimage.rank_filter(big, h - 1, size=width, mode="nearest")
-        hi = ndimage.rank_filter(big, h, size=width, mode="nearest")
-        med = ((lo.astype(np.float64) + hi) / 2.0).astype(big.dtype)
-    return med[pad:pad + n]
+djs_median_reflect = idl.djs_median
+convol_edge_truncate = idl.convol
 
 
 def gauss1_kernel(sigma: int) -> np.ndarray:
@@ -284,12 +126,6 @@ def gauss1_kernel(sigma: int) -> np.ndarray:
         u = (x / max(abs(float(sigma)), 1e-20)) ** 2
         m = u < 26.0 ** 2
         return (1.0 / (np.sqrt(2.0 * np.pi) * sigma)) * m * np.exp(-0.5 * u * m)
-
-
-def convol_edge_truncate(arr: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """IDL ``convol(arr, kernel, /edge_truncate)`` (no normalization; result in ``arr``'s dtype)."""
-    out = ndimage.correlate(arr.astype(np.float64), np.asarray(kernel, dtype=np.float64), mode="nearest")
-    return out.astype(arr.dtype)
 
 
 def _smooth_median(values: np.ndarray, width: int) -> np.ndarray:
@@ -303,152 +139,34 @@ def _smooth_median(values: np.ndarray, width: int) -> np.ndarray:
 
 
 def avsigclip(stack: np.ndarray, sigrej: float, maxiter: int = 10, inmask: np.ndarray | None = None) -> np.ndarray:
-    """idlutils ``djs_avsigclip(stack, 1st numpy axis, inmask=, outmask=)`` (C ``arravsigmask.c``).
+    """idlutils ``djs_avsigclip(stack, 1st numpy axis, inmask=, outmask=)`` (C ``arravsigclip_mask``).
 
-    ``stack`` is ``[nimg, ...]``; ``inmask`` is True for *bad* values. Each iteration
-    restarts from ``inmask`` and rejects values with ``|v - mean| >= sigrej * sdev`` (only if
-    sdev > 0). If every value is masked, the plain mean of all values is returned.
-    Accumulation is float64 here (float32 in C).
+    ``inmask`` is True for *bad* values; see :func:`firehose_pyro.echelle._idl_numerics.djs_avsigclip`.
     """
-    data = np.asarray(stack, dtype=np.float64)
-    nimg = data.shape[0]
-    bad_in = np.zeros(data.shape, dtype=bool) if inmask is None else np.asarray(inmask, dtype=bool)
-
-    def mean_disp(bad):
-        good = ~bad
-        ngood = good.sum(axis=0)
-        s = np.where(good, data, 0.0).sum(axis=0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mean = np.where(ngood > 0, s / np.maximum(ngood, 1), data.mean(axis=0))
-            dev2 = np.where(good, (data - mean) ** 2, 0.0).sum(axis=0)
-            disp = np.where(ngood > 1, np.sqrt(dev2 / np.maximum(ngood - 1, 1)), 0.0)
-            all_bad = ngood == 0
-            if all_bad.any():
-                disp_all = np.sqrt(((data - mean) ** 2).sum(axis=0) / max(nimg - 1, 1)) if nimg > 1 else 0.0
-                disp = np.where(all_bad, disp_all, disp)
-        return mean, disp
-
-    nmask = bad_in.sum(axis=0)
-    mval, mdisp = mean_disp(bad_in)
-    active = np.ones(mval.shape, dtype=bool)
-    for _ in range(maxiter):
-        rej = (~bad_in) & (mdisp > 0) & ((data <= mval - sigrej * mdisp) | (data >= mval + sigrej * mdisp))
-        bad = bad_in | rej
-        nbad = nmask + rej.sum(axis=0)
-        newm, newd = mean_disp(bad)
-        upd = active & (nbad != nimg)
-        mval = np.where(upd, newm, mval)
-        mdisp = np.where(upd, newd, mdisp)
-        active &= nbad != nimg
-    return mval.astype(np.float32)
-
-
-def _djs_reject(y, model, invvar, inmask, outmask, upper, lower, maxrej=None):
-    """idlutils ``djs_reject`` with INVVAR, INMASK, UPPER, LOWER, MAXREJ (no groups, not sticky)."""
-    ydiff = y - model
-    chi = ydiff * np.sqrt(invvar)
-    badness = np.zeros(y.shape)
-    if lower:
-        q = chi < -lower
-        badness += np.maximum(-chi, 0) * q
-    if upper:
-        q = chi > upper
-        badness += np.maximum(chi, 0) * q
-    if inmask is not None:
-        badness *= inmask
-    if maxrej:
-        nbad = np.count_nonzero(badness)
-        if nbad > maxrej:
-            isort = np.argsort(badness, kind="stable")
-            badness[isort[:y.size - maxrej]] = 0
-    newmask = badness == 0
-    if inmask is not None:
-        newmask &= inmask.astype(bool)
-    qdone = bool(np.all(newmask == outmask))
-    return newmask, qdone
+    return idl.djs_avsigclip(stack, 0, sigrej=sigrej, maxiter=maxiter, inmask=inmask, outmask=True)
 
 
 def bspline_bkpts(x: np.ndarray, bkspace: float, nord: int = 4) -> np.ndarray:
     """idlutils ``bspline_bkpts(x, nord=, bkspace=)``: full breakpoint vector, float32 like IDL."""
-    xmin, xmax = np.min(x), np.max(x)
-    rng = xmax - xmin
-    nbk = max(int(rng / np.float32(bkspace)) + 1, 2)
-    temp = float(rng / np.float32(nbk - 1))
-    bkpt = (np.arange(nbk, dtype=np.float32) * temp + xmin).astype(np.float32)
-    if xmin < bkpt.min():
-        bkpt[np.argmin(bkpt)] = xmin
-    if xmax > bkpt.max():
-        bkpt[np.argmax(bkpt)] = xmax
-    space = bkpt[1] - bkpt[0]
-    i = np.arange(1, nord, dtype=np.float32)
-    return np.concatenate([(bkpt[0] - space * i)[::-1], bkpt, bkpt[-1] + space * i]).astype(np.float32)
+    return idl.bspline_bkpts(x, nord=nord, bkspace=bkspace)
 
 
 def bspline_iterfit(x: np.ndarray, y: np.ndarray, bkspace: float, nord: int = 4, upper: float = 5,
                     lower: float = 5, maxiter: int = 10, maxrej: int | None = None):
-    """idlutils ``bspline_iterfit`` without ``invvar`` (weights ``1/variance(y)``), via PypeIt's ``BSpline``.
-
-    Follows the IDL loop exactly: breakpoints from :func:`bspline_bkpts`; each rejection
-    pass uses the previous mask as INMASK (so rejections are permanent) and at most
-    ``maxrej`` new points; fits that mask breakpoints are retried and counted.
-    Returns ``(bspline, yfit)`` with ``yfit`` in the input order.
-    """
-    x = np.asarray(x, dtype=np.float64)
-    y = np.asarray(y, dtype=np.float64)
-    var = np.var(y, ddof=1) if y.size > 1 else 0.0
-    invvar = np.full(y.shape, 1.0 / (var if var != 0 else 1.0))
-    xsort = np.argsort(x, kind="stable")
-    xw, yw, iw = x[xsort], y[xsort], invvar[xsort]
-    bspl = BSpline(knots=bspline_bkpts(xw, bkspace, nord).astype(np.float64), nord=nord)
-    maskwork = np.ones(y.shape, dtype=bool)
-    yfit = np.zeros(y.shape)
-    err, qdone, iiter = 0, False, 0
-    while (err != 0 or not qdone) and iiter <= maxiter:
-        if maskwork.sum() <= 1:
-            break
-        err, yfit = bspl.fit(xw, yw, ivar=iw * maskwork)
-        iiter += 1
-        if err == -2:
-            log.warning("bspline_iterfit: all break points lost")
-            break
-        if err == 0:
-            maskwork, qdone = _djs_reject(yw, yfit, iw, maskwork, maskwork, upper, lower, maxrej)
-    out = np.empty_like(yfit)
-    out[xsort] = yfit
-    return bspl, out
+    """idlutils ``bspline_iterfit`` without ``invvar`` (weights ``1/variance(y)``): returns ``(sset, yfit)``."""
+    sset, yfit, _ = idl.bspline_iterfit(x, y, nord=nord, bkspace=bkspace, upper=upper, lower=lower,
+                                        maxiter=maxiter, maxrej=maxrej)
+    return sset, yfit
 
 
 def bspline_valu(x: np.ndarray, bspl) -> np.ndarray:
     """idlutils ``bspline_valu``: evaluate everywhere (end polynomials extrapolate)."""
-    return bspl.value(np.asarray(x, dtype=np.float64))[0]
-
-
-def _interp_extrap(xg: np.ndarray, yg: np.ndarray, xb: np.ndarray) -> np.ndarray:
-    """IDL ``interpol`` (linear, extrapolating from the two end points)."""
-    out = np.interp(xb, xg, yg)
-    lo, hi = xb < xg[0], xb > xg[-1]
-    if lo.any():
-        out[lo] = yg[0] + (xb[lo] - xg[0]) * (yg[1] - yg[0]) / (xg[1] - xg[0])
-    if hi.any():
-        out[hi] = yg[-1] + (xb[hi] - xg[-1]) * (yg[-1] - yg[-2]) / (xg[-1] - xg[-2])
-    return out
+    return idl.bspline_valu(np.asarray(x, dtype=np.float64), bspl)
 
 
 def maskinterp_rows(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """idlutils ``djs_maskinterp(img, mask, iaxis=0)``: interpolate masked pixels along IDL x (numpy axis 1)."""
-    out = img.copy()
-    cols = np.arange(img.shape[1], dtype=np.float64)
-    for iy in np.nonzero(mask.any(axis=1))[0]:
-        bad = mask[iy]
-        good = ~bad
-        ng = good.sum()
-        if ng == 0:
-            continue
-        if ng == 1:
-            out[iy] = img[iy, good][0]
-            continue
-        out[iy, bad] = _interp_extrap(cols[good], img[iy, good].astype(np.float64), cols[bad])
-    return out
+    return idl.djs_maskinterp(img, mask, axis=1)
 
 
 def _legendre_fit_rows(x: np.ndarray, y: np.ndarray, w: np.ndarray, ncoeff: int, xmin: float, xmax: float,
@@ -462,7 +180,7 @@ def _legendre_fit_rows(x: np.ndarray, y: np.ndarray, w: np.ndarray, ncoeff: int,
     dt = np.float32 if float32 else np.float64
     xmid = dt(0.5) * (dt(xmin) + dt(xmax))
     xnorm = (dt(2.0) * (x.astype(dt) - xmid) / (dt(xmax) - dt(xmin))).astype(dt)
-    leg = _flegendre32(xnorm, ncoeff).astype(np.float64) if float32 else _leg64(xnorm, ncoeff)
+    leg = idl.flegendre(xnorm, ncoeff, dtype=dt).astype(np.float64)
     mask = w > 0
     coeff = np.zeros((y.shape[0], ncoeff))
     yfit = np.zeros(y.shape)
@@ -492,16 +210,6 @@ def _legendre_fit_rows(x: np.ndarray, y: np.ndarray, w: np.ndarray, ncoeff: int,
             break
         mask = newmask
     return coeff, yfit
-
-
-def _leg64(x: np.ndarray, m: int) -> np.ndarray:
-    leg = np.empty((x.size, m))
-    leg[:, 0] = 1.0
-    if m > 1:
-        leg[:, 1] = x
-    for j in range(2, m):
-        leg[:, j] = ((2 * j - 1) * x * leg[:, j - 1] - (j - 1) * leg[:, j - 2]) / j
-    return leg
 
 
 def _scatt_regions(tset: TraceSet, scatt_shift: int, left_floor: int) -> np.ndarray:
@@ -546,8 +254,7 @@ def scattlight(image: np.ndarray, tset: TraceSet, scatt_shift: int = 10, sig_res
                                    np.ones((nx, ny)), 5, 0.0, float(ny - 1), 3, 3, float32=True)
     kern1 = _gauss1(np.arange(41, dtype=np.float64) - 20, 4.0)        # gauss1(xkern, [0, 4.0, 1])
     smooth = ndimage.correlate1d(ycoeff, kern1, axis=0, mode="nearest")     # across x, per coeff
-    ts = TraceSet(coeff=smooth[None], xmin=0.0, xmax=float(ny - 1), dims=(nx, ny))
-    scattsmooth = traceset2xy(ts, 0)                         # [ny, nx] already numpy [y, x]
+    scattsmooth = _TS(smooth, 0.0, float(ny - 1), dims=(nx, ny)).eval().T     # one trace per column -> [y, x]
     r = np.arange(4 * sig_res + 1, dtype=np.float32) - (4 * sig_res + 1) // 2
     u = (r[:, None] / np.float32(sig_res)) ** 2 + (r[None, :] / np.float32(sig_res)) ** 2
     m = u < 100
@@ -867,21 +574,16 @@ def makeflat(flatfiles: Sequence[str] | None, illumfiles: Sequence[str] | None, 
 
 
 # --------------------------------------------------------------------------------------
-# Private readers/writers for this stage (stage isolation; to be merged with io/ later)
+# Readers/writers for this stage
 # --------------------------------------------------------------------------------------
-def read_tset(hdu) -> TraceSet:
+def read_tset(hdu) -> SlitSet:
     """Trace set from an ``Orders_XXXX.fits`` ext-1 table (IDL ``tset_slits``)."""
-    d = hdu.data
-    coeff = np.stack([np.asarray(d["COEFF"][i], dtype=np.float64) for i in range(2)])
-    dims = tuple(int(v) for v in d["DIMS"][0]) if "DIMS" in d.columns.names else (2048, 2048)
-    return TraceSet(coeff=coeff, xmin=float(np.float32(d["XMIN"][0])), xmax=float(np.float32(d["XMAX"][0])),
-                    func=str(d["FUNC"][0]).strip(), dims=dims)
+    return SlitSet.from_table(hdu.data)
 
 
-def read_orders(path) -> tuple[np.ndarray, TraceSet]:
+def read_orders(path) -> tuple[np.ndarray, SlitSet]:
     """``Orders_XXXX.fits``: (order mask int16 ``[y, x]``, trace set)."""
-    with fits.open(path, memmap=False) as h:
-        return np.asarray(h[0].data), read_tset(h[1])
+    return _ts.read_orders(path)
 
 
 def read_piximg(path) -> np.ndarray:
