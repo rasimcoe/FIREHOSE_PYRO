@@ -178,8 +178,10 @@ class XPADisplay(Display):
     name = "ds9"
 
     def __init__(self, target: str = DS9_TARGET, runner: Runner | None = None, timeout: float = 20.0,
-                 tmpdir: str | None = None):
+                 tmpdir: str | None = None, auto_launch: bool = True):
         self.target = target
+        self.auto_launch = auto_launch
+        self._ready = False
         self.runner = runner or subprocess.run
         self.timeout = timeout
         self._tmpdir = tmpdir
@@ -255,6 +257,14 @@ class XPADisplay(Display):
         return path
 
     # ---------------------------------------------------------------- interface
+    def ensure(self) -> bool:
+        """Before the first image: start ds9 if none is listening (``auto_launch``)."""
+        if not self._ready:
+            self._ready = self.available() or (self.auto_launch and self.launch())
+            if not self._ready:
+                log.warning("ds9 is not running and could not be started; image not shown")
+        return self._ready
+
     def _select_frame(self, frame: int | None, new_frame: bool) -> None:
         if new_frame:
             self.set("frame", "new")
@@ -262,10 +272,14 @@ class XPADisplay(Display):
             self.set("frame", "frameno", str(int(frame)))
 
     def show_file(self, path, title="", frame=None):
+        if not self.ensure():
+            return
         self._select_frame(frame, False)
         self.set(LOAD_CMD, os.path.abspath(path))
 
     def show_image(self, image, title="", limits=None, mode="zscale", frame=None, new_frame=False):
+        if not self.ensure():
+            return
         path = self.write_temp(image, title)
         self._select_frame(frame, new_frame)
         self.set(LOAD_CMD, path)
@@ -275,6 +289,8 @@ class XPADisplay(Display):
             log.info("ds9: %s", title)
 
     def regions(self, text, clear=True):
+        if not self.ensure():
+            return
         if clear:
             self.set("regions", "delete", "all")
         self.set_stdin(text, "regions")

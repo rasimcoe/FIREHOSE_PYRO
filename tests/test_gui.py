@@ -132,7 +132,7 @@ def test_hot_keys_trigger_actions(win, app):
     for uval in keys:
         win.actions[uval].triggered.connect(lambda _=False, u=uval: fired.append(u))
     win.ask_yes_no = lambda *a, **k: False          # don't actually quit
-    for uval, key in keys.items():
+    for key in keys.values():
         QTest.keyClick(win, key, C)
         QCoreApplication.processEvents()
     assert fired == list(keys)
