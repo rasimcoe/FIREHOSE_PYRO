@@ -28,7 +28,9 @@ products:
 * ``SHIFTnn`` header keywords are labelled ``start+index`` (see :func:`io.fire_readspec`);
 * ``fire_xtellcor_finish_tellcor`` computes the error with the *corrected* flux
   (``obj[*,2] = sqrt(t^2 e^2 + (t f)^2 te^2)``) whereas ``_writefile`` uses the uncorrected
-  flux. ``fix_finish_error=True`` uses the ``_writefile`` formula.
+  flux. ``fix_finish_error=True`` uses the ``_writefile`` formula. (Since the correction is
+  ~1e-17 in flux units, IDL's version effectively drops the telluric-error term; measured on
+  Obj_2027: SIG lower by 0.02% median.)
 * both writers multiply the object structure's ``SKY`` by the correction every time they run
   (re-running accumulates); ``WAVE`` is rewritten as ``float32(wave/1e4)*1e4``.
 """
