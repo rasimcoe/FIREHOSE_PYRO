@@ -71,9 +71,9 @@ the automated behaviour. `chkobj = 4` traces the object on the frame named in th
 
 Reproduces the IDL reduction of January 2019 (see `docs/PUNCHLIST.md`): `OH_CAL` read from
 the struct (the IDL source forces ThAr), archive shift `auto` (44), flat-edge tweak
-level 0.8, the order-11 trace offset 0.05, IDL's heliocentric velocities, gain 1.2 and
-**no illumination flat** in `fire_proc` (the 2019 `Final` images are reproduced bit-exactly
-only without it).
+level 0.8, the order-11 trace offset 0.05, IDL's heliocentric velocities, gain 1.2, and the
+illumination flat applied to telluric frames but **not** to science frames (that is the only way the
+2019 `Final` images are reproduced bit-exactly).
 
 ## Output
 

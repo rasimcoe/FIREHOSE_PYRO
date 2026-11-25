@@ -43,8 +43,11 @@ Deviations from the IDL source (all flagged for the owner):
 * ``scistruct.OH_cal = 0 ; Temporary hack!`` is honoured only with ``oh_from_struct=False``
   (the default, = source; IDL then also stores ``OH_CAL = 0`` back into the struct). The Jan
   2019 run used ``OH_CAL`` from the struct (``oh_from_struct=True``).
-* ``prefs.apply_illumflat``: the source applies the ``ILLUMFLATFILE`` in ``fire_proc``; the Jan
-  2019 ``Final`` ext 0 is reproduced bit-exactly only *without* it (pixel flat only).
+* ``prefs.apply_illumflat`` / ``apply_illumflat_telluric``: the source applies the
+  ``ILLUMFLATFILE`` in every ``fire_proc``. In the Jan 2019 ``Final`` files, ext 0 of every
+  *science* frame is reproduced bit-exactly only *without* it, and of every *telluric* only
+  *with* it (the IDL code path is the same, so the science frames were probably extracted
+  before the illumination flat existed or with an empty ``ILLUMFLATFILE``).
 * Separate-sky branch: IDL's ``fire_proc, skyfil, ..., hdr=scihdr`` overwrites the science
   header with the sky frame's (so extraction used the sky frame's coordinates, time and
   exposure time); the science header is kept here. The flexure search warns and uses 0 for
@@ -127,8 +130,10 @@ class PipelinePrefs:
     * ``last_order_xfrac_offset``: order-11 trace overwrite of the 2019 IDL (None; 2019: 0.05).
     * ``helio_mode``: ``'correct'`` (default) or ``'idl'`` (2019 IDL velocities).
     * ``fix_gain``: use gain 1.34 instead of the header's 1.2 (False = IDL behaviour).
-    * ``apply_illumflat``: divide by the illumination flat in ``fire_proc`` (True = source;
-      2019: False).
+    * ``apply_illumflat``: divide science frames (and their arcs, sky and reference-star frames)
+      by the illumination flat in ``fire_proc`` (True = source; 2019: False).
+    * ``apply_illumflat_telluric``: the same for telluric frames and their arcs (True = source
+      and 2019).
     * ``auto_match_skies``: with ``sep_sky_exp`` and no ``match_skies`` callback, match each
       unmatched exposure to the nearest SKY frame in time.
     * ``save_global_sky``: also write the global sky model as ``Final/gsky####.fits.gz``
@@ -152,13 +157,15 @@ class PipelinePrefs:
     helio_mode: str = "correct"
     fix_gain: bool = False
     apply_illumflat: bool = True
+    apply_illumflat_telluric: bool = True
     auto_match_skies: bool = False
     save_global_sky: bool = False
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
 
     IDL2019 = dict(oh_from_struct=True, archive_shift="auto", tweak_level=0.8, last_order_xfrac_offset=0.05,
-                   helio_mode="idl", fix_gain=False, apply_illumflat=False)
+                   helio_mode="idl", fix_gain=False, apply_illumflat=False,
+                   apply_illumflat_telluric=True)
 
     @classmethod
     def idl2019(cls, **overrides) -> PipelinePrefs:
@@ -432,11 +439,13 @@ class FirePipe:
                 return self.reduxdir.joinpath(*parts[i:])
         return p
 
-    def _proc(self, path: str, pixflat: Path | None, illum: Path | None, maskbadpix: bool = True):
+    def _proc(self, path: str, pixflat: Path | None, illum: Path | None, maskbadpix: bool = True,
+              telluric: bool = False):
         if not os.path.isfile(path):
             raise SkipExposure(f"raw file {path} does not exist")
         pf = str(pixflat) if pixflat is not None else None
-        il = str(illum) if (illum is not None and self.prefs.apply_illumflat) else None
+        use_illum = self.prefs.apply_illumflat_telluric if telluric else self.prefs.apply_illumflat
+        il = str(illum) if (illum is not None and use_illum) else None
         for f in (pf, il):
             if f is not None and not os.path.isfile(f):
                 raise SkipExposure(f"flat {f} does not exist")
@@ -767,16 +776,16 @@ class FirePipe:
             raise SkipExposure(f"Telluric wavelength calibration image ({twcimg}) does not exist!  fire_arc FAILED!")
         waveimg = fits.getdata(twcimg).astype(np.float64)
 
-        sci = self._proc(telraw, pixflat, illum)
+        sci = self._proc(telraw, pixflat, illum, telluric=True)
         if tarc is None:
             # IDL: tilts from the science frame's wavelength-calibration frame (no /THAR)
             mode = self.wavecal_mode(rec)
             wc = self.raw(rec, rec.get("fitsfile", donotcalc=True)) if mode == "OH" else \
                 self.raw(rec, rec.get("arcs")[-1])
-            a = self._proc(wc, pixflat, illum).flux
+            a = self._proc(wc, pixflat, illum, telluric=True).flux
             piximg = self._makescipix(a, slits, arc2=a)
         else:
-            a = self._proc(tarc, pixflat, illum).flux     # always ThAr: the sky is too faint in ~1 s
+            a = self._proc(tarc, pixflat, illum, telluric=True).flux    # always ThAr: the sky is too faint in ~1 s
             piximg = self._makescipix(a, slits, arc2=a, thar=True)
         skyimage = S.fire_skymodel(sci.flux, sci.ivar, piximg, tset)
         if p.save_global_sky:
@@ -864,7 +873,7 @@ def ensure_calibrations(pipe: FirePipe, indices: Sequence[int], tilt_arc: str | 
     """
     done = []
     for need in calibration_sets(pipe, indices):
-        missing = need.missing(need_illum=pipe.prefs.apply_illumflat)
+        missing = need.missing(need_illum=pipe.prefs.apply_illumflat or pipe.prefs.apply_illumflat_telluric)
         if not missing and not clobber:
             continue
         tf = trace_flat

@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prefs", help="TOML file of pipeline preferences")
     p.add_argument("--idl2019", action="store_true",
                    help="settings that reproduce the Jan 2019 IDL reduction (OH_CAL from struct, archive shift auto, "
-                        "tweak 0.8, order-11 offset 0.05, IDL helio, no illumination flat)")
+                        "tweak 0.8, order-11 offset 0.05, IDL helio, illumination flat on tellurics only)")
     p.add_argument("--bright", action="store_true", help="boxcar extraction for science frames (IDL extmode=1)")
     p.add_argument("--sep-sky", action="store_true", help="sky model from a matched SKY exposure (IDL skymode=1)")
     p.add_argument("--auto-match-skies", action="store_true",
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         from firehose_pyro.echelle.pipeline import calibration_sets
         for need in calibration_sets(pipe, indices):
-            for m in need.missing(need_illum=prefs.apply_illumflat):
+            for m in need.missing(need_illum=prefs.apply_illumflat or prefs.apply_illumflat_telluric):
                 log.warning("missing calibration %s (run with --calibrate to build it)", m)
     result = pipe.run(targets=args.targets, frames=args.frames)
     print(result.summary())
