@@ -716,7 +716,7 @@ class FirePipe:
                 self.status(f"    ...Skipping telluric file {tfr} ({itel + 1} of {len(tells)}; already visited for "
                             "this pipeline run.)")
                 continue
-            self.status(f"    Analyzing telluric file {telfile} ({itel + 1} of {len(tells)})...")
+            self.status(f"    Analyzing telluric file {self.raw(rec, telfile)} ({itel + 1} of {len(tells)})...")
 
             def fn(itel=itel, telfile=telfile, tfr=tfr):
                 r = self.reduce_telluric(rec, itel, telfile)
