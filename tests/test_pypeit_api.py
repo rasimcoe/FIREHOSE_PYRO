@@ -26,6 +26,8 @@ REQUIRED = {
     "extract_boxcar": ["box_radius", "trace_spat", "imgminsky", "ivar", "mask", "waveimg", "skyimg"],
     "djs_reject": ["data", "model", "outmask", "inmask", "invvar", "lower", "upper", "maxdev"],
     "djs_maskinterp": ["yval", "mask"],
+    "Knots": ["full", "spread"],
+    "BSpline": ["knots", "nord"],
     "spheregroup": ["ra", "dec", "linklength"],
     "fast_running_median": ["seq", "window_size"],
     "lacosmic": ["sciframe"],
