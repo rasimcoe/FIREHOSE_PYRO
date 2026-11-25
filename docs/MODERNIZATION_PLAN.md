@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | `firehose.pro` (echelle GUI) | 1 | 1,927 | 1,927 | Event loop, 8 tabs, menu bar, COMMON-block state |
 | `firehose_ld.pro` (prism GUI) | 1 | 634 | 634 | Low-dispersion GUI |
-| `Utils/` | 82 | 8,907 | 6,621 | `fire_pipe` driver, `firestrct` (74 tags), catalog I/O, helpers |
+| `Utils/` | 82 | 8,907 | 6,621 | `fire_pipe` driver, `firestrct` (56 fields), catalog I/O, helpers |
 | `Proc/` | 5 | 388 | 248 | Basic processing, bad pixels, cosmic rays |
 | `Flat/` | 17 | 4,103 | 3,771 | Slit/order tracing, flats, tilt/pixel image (`fire_wavepix`) |
 | `Arcs/` | 13 .pro + data | 5,146 | 5,100 | OH/ThAr wavelength solution, 2D arc fit |
@@ -89,7 +89,7 @@ firehose/                         # new repo, e.g. github.com/<org>/firehose-py
 │   ├── config.py                 # paths (replaces $FIRE_DIR), defaults, user prefs (TOML)
 │   ├── data/                     # converted calib assets (FITS/ECSV), packaged via importlib.resources
 │   ├── io/
-│   │   ├── firestrct.py          # 74-field table model; reads AND writes legacy firestrct.fits
+│   │   ├── firestrct.py          # 56-field table model; reads AND writes legacy firestrct.fits
 │   │   ├── catalog.py            # Magellan obs catalog reader (fire_read_cat, fire_match_mag_cat)
 │   │   ├── headers.py            # header access, file naming (fire_####.fits), JD/helio
 │   │   └── products.py           # Object/, Final/, Flat/, Arcs/ product writers (legacy-compatible)
