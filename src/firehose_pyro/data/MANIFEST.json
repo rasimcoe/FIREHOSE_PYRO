@@ -1,0 +1,177 @@
+{
+  "legacy_repo": "https://github.com/rasimcoe/FIREHOSE",
+  "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+  "assets": {
+    "calib/fire_badpix.fits.gz": {
+      "legacy_path": "Calib/fire_badpix.fits.gz",
+      "sha256": "ed1492c2988d883135219b2c90af44fc87cbe6a2dbe0ba0b886d476193edfd63",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "calib/FIRE_OH_BsplineSset.fits": {
+      "legacy_path": "Calib/FIRE_OH_BsplineSset.fits",
+      "sha256": "42e2b26082b056799edda1142f4aa6bbf3547845255e8573826d1985daa8f270",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "calib/fire_wvmap_archive.fits.gz": {
+      "legacy_path": "Calib/fire_wvmap_archive.fits.gz",
+      "sha256": "7299e65cb632eeabf21ee8a1064a222f1db20cd09cc31a7ecedc40d793702b98",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "calib/fire_wvguess2.fits": {
+      "legacy_path": "Calib/fire_wvguess2.idl",
+      "sha256": "d3cae52af8b2869b9ae23696e7ace15d3a4710e2f89d3adf81bdaebd781d5c6f",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "ALL_ARCFIT",
+        "GUESS_ORDR",
+        "REJSTR",
+        "SV_ASPEC",
+        "SV_LINES"
+      ],
+      "action": "converted"
+    },
+    "arcs/FIRE_OH_R6000.lst": {
+      "legacy_path": "Arcs/FIRE_OH_R6000.lst",
+      "sha256": "061dcb1aeaebe664c34d5328a5826d9a14444d047586f300e3baa4e82944bb5a",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "arcs/eso_thar_FIRE.lst": {
+      "legacy_path": "Arcs/eso_thar_FIRE.lst",
+      "sha256": "27a044847912682442a15891b078867adfa7707894a57669622e8da49ae8adcc",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "arcs/OH_guess_v3.fits": {
+      "legacy_path": "Arcs/OH_guess_v3.idl",
+      "sha256": "66833129037661dd88116823e6d9bdcd14d786df84bc2f3435e901161d294a1a",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "ALL_ARCFIT",
+        "GUESS_ORDR",
+        "REJSTR",
+        "SV_ASPEC",
+        "SV_LINES"
+      ],
+      "action": "converted"
+    },
+    "arcs/OH_guess_v5.fits": {
+      "legacy_path": "Arcs/OH_guess_v5.idl",
+      "sha256": "a16e4f7a5f2c54746c71920da1e1c85d380ef2b207a2ade7e3e9d569016bc2cc",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "ALL_ARCFIT",
+        "SV_LINES",
+        "SV_ASPEC",
+        "GUESS_ORDR",
+        "REJSTR"
+      ],
+      "action": "converted"
+    },
+    "arcs/ThAr_guess_v5.fits": {
+      "legacy_path": "Arcs/ThAr_guess_v5.idl",
+      "sha256": "6f63ce32681b9fc3ef97a2616e6adcbfd2df9907050b3b3e22dac053a1cbdbcf",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "GUESS_ORDR",
+        "SV_ASPEC",
+        "ALL_ARCFIT",
+        "SV_LINES",
+        "REJSTR"
+      ],
+      "action": "converted"
+    },
+    "arcs/ThAr_guess_v6.fits": {
+      "legacy_path": "Arcs/ThAr_guess_v6.idl",
+      "sha256": "6ecbf04fddddbffaed2c39259c07de5442ff27a532a2e17e224158ed26a14c26",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "ALL_ARCFIT",
+        "GUESS_ORDR",
+        "REJSTR",
+        "SV_ASPEC",
+        "SV_LINES"
+      ],
+      "action": "converted"
+    },
+    "telluric/lvega5.fits": {
+      "legacy_path": "Spextool/data/lvega5.sav",
+      "sha256": "7b82a2edb9692854a2245bc04dc745ad3f641b35caad038c09d3ccaf5a173e9f",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "WVIN",
+        "FVIN",
+        "FCVIN",
+        "FC2VIN"
+      ],
+      "action": "converted"
+    },
+    "telluric/lvega99.fits": {
+      "legacy_path": "Spextool/data/lvega99.sav",
+      "sha256": "01ce4a980cb5e1dd3d314c6b0fc93cb66bf91dc548ac9d2181351f868e186001",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "WVIN",
+        "FVIN",
+        "FCVIN",
+        "FC2VIN"
+      ],
+      "action": "converted"
+    },
+    "telluric/atrans.fits": {
+      "legacy_path": "Spextool/data/atrans.sav",
+      "sha256": "fa36fe7ce6b3f17127d35ef35aa0eb28690a1ea38f5684adc10394c93197e04a",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "AWAVE",
+        "ATRANS"
+      ],
+      "action": "converted"
+    },
+    "telluric/xputs.fits": {
+      "legacy_path": "Spextool/data/xputs.sav",
+      "sha256": "81fadc35820cb0c7c738c2fb4e3f65ef2befc77bee73a92df7706416483cfe77",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "XPUTS"
+      ],
+      "action": "converted"
+    },
+    "telluric/HI.dat": {
+      "legacy_path": "Spextool/data/HI.dat",
+      "sha256": "d5b99408a7a3613e98130e2228498c0ae9670c2d08096fdda644f7abb9b679b2",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "telluric/fire_xtellcor_helpfile.txt": {
+      "legacy_path": "Spextool/helpfiles/fire_xtellcor_helpfile.txt",
+      "sha256": "eb4ce30ff36f383ee907c4067443423b247166dc6527ae49bc1606af1e55460a",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "catalog/FIRE_tellurics.cat": {
+      "legacy_path": "Utils/FIRE_tellurics.cat",
+      "sha256": "91affc5e225651b534ab382810d98c3b26581b380aadd4a1512b80d31602cded",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    },
+    "catalog/magcat_template.fits": {
+      "legacy_path": "Utils/magcat_template.sav",
+      "sha256": "08bfda0f05307147de86d9ee9a1d38c72c10b8ea634af524ca61697110509a66",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "MAGCAT_TEMPLATE"
+      ],
+      "action": "converted"
+    },
+    "gui/fire_logo.bmp": {
+      "legacy_path": "Doc/fire_logo.bmp",
+      "sha256": "33b0499e695f95f07125f0b7d8e0b3e9b05dd50612819f4c1591d0897dfa07ba",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
+    }
+  }
+}

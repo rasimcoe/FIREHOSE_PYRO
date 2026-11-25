@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+# golden bundles are large and live outside the repo (see idl/golden/README.md)
+/golden/
+*.tar.gz
