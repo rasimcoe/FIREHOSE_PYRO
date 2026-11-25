@@ -207,3 +207,33 @@ Expected Phase-4 call: `fire_guicombine(fs, targs=, orders=, reduxdir=, viewer=)
 uses ds9 when `xpaset`/`xpaget`/`xpaaccess` are on the PATH; `XPADisplay.launch()` starts ds9
 if none is listening. The command strings are unit-tested without ds9 (`tests/test_gui.py`);
 they have not yet been run against a real ds9 (not installed on the development machine).
+
+## Deviations from the IDL GUI
+
+Layout:
+
+* Native platform style (owner decision; the plan's "Fusion" note is superseded). On macOS
+  the menu bar is the global one, Ctrl shortcuts are Cmd, and big buttons draw as bevel buttons.
+* The Setup rows use a grid so the text fields line up (IDL padded labels with spaces).
+* The Structure-tab lists show file names; the full path is the item data and tooltip (IDL
+  showed full paths, which were cut off at 30 characters).
+* The preference rows use a grid per frame so the combo boxes line up.
+* New: status bar with the running job and a Cancel button.
+* Structure editor: a Cancel button and a "Show all fields" switch were added, and cells can
+  be edited in place. The IDL list's fixed-format rows became table columns.
+
+Behaviour (IDL quirks fixed rather than copied):
+
+* Long jobs run on a worker thread (the IDL window froze during runs).
+* Terminal interactions became dialogs: Set Title (`READ`), Play with firestrct (`stop`), and
+  the no-catalog warning (`stop`, now a Yes/No question).
+* A bad Redux Directory entry is reset to the cwd. IDL reset it to the raw default `../Raw/`.
+* Double-clicking a telluric leaf uses the Reset/Quick checkboxes and the raw path. IDL passed
+  undefined `clobber`, `quick`, `name` and `rawpath` variables there.
+* The Verbosity combo boxes of the preferences set logger levels. In IDL they had no event
+  case, so they did nothing.
+* Relative structure file names resolve against the Redux Directory (IDL: the process cwd).
+* Quicklook also shows the frame in ds9 when a display is available. Like IDL, it still
+  reports "not yet implemented".
+* Not ported: the dead `select_flats` case (it referenced an undefined `targetfiles`) and the
+  `if (0)` widget blocks (old Telluric/Combine standard-star forms, Extract checkboxes).

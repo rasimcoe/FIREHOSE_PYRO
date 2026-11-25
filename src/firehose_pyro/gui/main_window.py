@@ -737,7 +737,8 @@ class FirehoseWindow(QMainWindow):
     def _check_dir(self, edit: QLineEdit, kind: str) -> None:
         new_path = edit.text().strip()
         if not os.path.isdir(new_path):
-            default = default_rawdir(os.getcwd())
+            # IDL reset the redux field to the *raw* default (../Raw/) too; the cwd is used here
+            default = default_rawdir(os.getcwd()) if kind == "raw" else os.getcwd().rstrip("/") + "/"
             self.siren(f"fire_event: ERROR! Entered {kind} directory path as {new_path}, but this directory does "
                        f"not exist!  Resetting to the default = {default}")
             edit.setText(default)
