@@ -399,7 +399,7 @@ def bspline_bkpts(x, nord: int = 4, bkpt=None, bkspace=None, nbkpts=None, everyn
                     xspot = np.array([0])
                 else:
                     xspot = np.trunc(np.arange(nb, dtype=F32) * (F32(nx) / (nbf - F32(1)))).astype(np.int64)
-            bkpt = x[xspot]
+            bkpt = x[np.clip(xspot, 0, nx - 1)]        # IDL clips out-of-range subscript arrays
         else:
             raise ValueError("No information for bkpts")
     bkpt = np.array(bkpt, dtype=F32)
