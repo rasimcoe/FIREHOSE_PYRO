@@ -60,9 +60,14 @@ def kernel_to_pixels(kernel_vega, disp):
     return k / k.sum()
 
 
-def line_residuals(T, wave, hlines, disp, fwhm_pix=4.0):
-    """Mean |T/median_filter(T) - 1| around each H line (+-1.5 FWHM) and at line-free control points."""
-    from scipy.ndimage import median_filter
+def line_residuals(T, wave, hlines, disp, fwhm_pix=8.0):
+    """Mean |T/median_filter(T) - 1| around each H line and at line-free control points.
+
+    Only positions where the (smoothed) model atmosphere transmits > 97% are used, so that real
+    telluric structure does not dominate; what remains at the H lines is the stellar-line residual.
+    """
+    from scipy.ndimage import median_filter, uniform_filter1d
+    aw, at = load_atrans()
     out_line, out_ctrl = [], []
     for j in range(T.shape[0]):
         t = T[j]
@@ -73,13 +78,16 @@ def line_residuals(T, wave, hlines, disp, fwhm_pix=4.0):
         base = median_filter(np.nan_to_num(tt, nan=np.nanmedian(tt)), size=61, mode="nearest")
         r = np.abs(tt / base - 1)
         half = int(round(1.5 * fwhm_pix))
+        trans = np.interp(wave[j], aw, uniform_filter1d(at, 25))
+        clean = uniform_filter1d((trans > 0.97).astype(float), 2 * half + 1) > 0.999
         lines = hlines[(hlines > wave[j][100]) & (hlines < wave[j][-100])]
         for lw in lines:
             i = int(np.argmin(np.abs(wave[j] - lw)))
-            out_line.append((31 - j, float(lw), float(np.nanmean(r[i - half:i + half + 1]))))
+            if clean[i]:
+                out_line.append((31 - j, float(lw), float(np.nanmean(r[i - half:i + half + 1]))))
         rng = np.random.default_rng(j)
-        for i in rng.integers(200, wave.shape[1] - 200, 20):
-            if np.all(np.abs(wave[j][i] - lines) > 0.003):
+        for i in rng.integers(200, wave.shape[1] - 200, 40):
+            if clean[i] and np.all(np.abs(wave[j][i] - hlines) > 0.004):
                 out_ctrl.append(float(np.nanmean(r[i - half:i + half + 1])))
     return out_line, out_ctrl
 
