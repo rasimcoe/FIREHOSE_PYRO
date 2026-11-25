@@ -25,7 +25,7 @@ from pypeit.core.fitting import (
     iterative_bspline_fit,  # bspline_iterfit
     polyfit2d_general,      # 2D polynomial surfaces (f_fit2darc, poly_fit2d)
 )
-from pypeit.core.bspline import BSpline  # bspline_fit / bspline_valu
+from pypeit.core.bspline import BSpline, Knots  # bspline_fit / bspline_valu; Knots(full=) = bspline_bkpts output
 from pypeit.core.pydl import (
     djs_reject,       # djs_reject
     djs_maskinterp,   # djs_maskinterp
