@@ -51,10 +51,13 @@ Validation (Jan 2019 golden bundle, all 48 ``Arc_sol``/``ArcImg`` products)
   48/48 arcs (same lines, centroids to 1e-4 pix, coefficients to 1e-9).
 * End to end from ``Arc####.fits`` and the recovered IDL ``piximg``: 1005 of
   1008 orders keep the same line set; per-order median |dv| of the wavelength
-  image is 0 (float32 ulps, 0.165/0.329 km/s); 43/48 arcs have every order's
-  95th percentile < 0.5 km/s. The rest have one order with p95 1-10 km/s,
-  traced to knife-edge decisions (B-spline breakpoint count, search windows)
-  that depend on the recovered ``piximg`` below its float32 precision.
+  image is 0 (float32 ulps, 0.165/0.329 km/s); 44/48 arcs have every order's
+  95th percentile < 0.5 km/s. The rest have one order with p95 1-3.6 km/s
+  (1037 o23, 2047 o18, 3049 o22, 3056 o20), traced to knife-edge decisions
+  (search windows, a line kept/rejected) that depend on the recovered
+  ``piximg`` below its float32 precision. (Arc 3042 order 25, 9.7 km/s before,
+  was the B-spline breakpoint count: IDL computes the data range in the dtype
+  of ``piximg``, double; it is now done so in ``_idl_numerics.bspline_bkpts``.)
 * ``thar_tweak`` reproduces ``OHCORR`` to 3e-4 km/s (arcs 1025, 2025).
 
 Not ported (headless pipeline never reaches them)

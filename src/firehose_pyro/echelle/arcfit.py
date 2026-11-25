@@ -259,7 +259,7 @@ def bspline_bkpts(x: np.ndarray, bkspace: float, nord: int = 4) -> np.ndarray:
     ratio = float(rng / np.float32(bkspace))
     if abs(ratio - round(ratio)) < 1e-4 * max(ratio, 1.0):
         # The number of breakpoints (and so every knot position) flips if the data range moves
-        # by a hair; seen in golden arc 3042 (order 25), where it changes sv_aspec by a few %.
+        # by a hair (golden arc 3042, order 25: reproduced only with the range in the dtype of x, as IDL).
         log.debug("bspline_bkpts: range/bkspace = %.6f is at an integer boundary", ratio)
     return idl.bspline_bkpts(x, nord=nord, bkspace=bkspace)
 
