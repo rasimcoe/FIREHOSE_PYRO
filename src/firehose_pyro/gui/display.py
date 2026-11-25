@@ -165,6 +165,8 @@ def scale_args(limits: tuple[float, float] | None = None, mode: str | None = Non
     out = []
     if mode == "histequ":
         out.append(["scale", "histequ"])
+        if limits is None:
+            out.append(["scale", "mode", "minmax"])   # else ds9 keeps the previous frame's limits
     elif mode is not None:
         out.append(["scale", "linear"])
         out.append(["scale", "mode", mode])
@@ -511,15 +513,20 @@ class Display:
     def save_png(self, path: str) -> bool:
         return False
 
+    def zoom(self, x: float | str = "fit", y: float | None = None) -> None:
+        """``zoom to fit`` (default) or independent x/y zoom factors."""
+
     # --- IDL xatv equivalents (science callbacks) ---------------------------------
     def show_orders(self, image: np.ndarray, left: np.ndarray, right: np.ndarray, title: str = "order traces",
                     orders: Sequence[int] | None = None):
         """``fire_traceorders, /CHK`` (``trace.traceorders`` ``chk(image, left, right)``).
 
         IDL burned the edges into the image (-10000) and showed it with ``xatv, /histeq``; here the
-        image is shown with ``scale histequ`` and the edges are region curves (left green, right red).
+        edges are region curves (left green, right red) and the image is shown with ``zscale``
+        (ds9's ``histequ`` over min..max was nearly blank on real frames, whose few large negative
+        pixels dominate the range).
         """
-        self.show_image(image, title=title, mode="histequ")
+        self.show_image(image, title=title, mode="zscale")
         if orders is None:
             n = _orders_first(left).shape[0]
             orders = list(range(31, 31 - n, -1)) if n == 21 else None
@@ -568,8 +575,10 @@ class Display:
             return False
         islit = int(info.get("islit", 0))
         hi = 1000.0 if islit >= 19 else 200.0
-        self.show_image(info["rect"], title=f"fire_wavepix: order {31 - islit} line tilts", limits=(-100.0, hi),
-                        mode=None)
+        rect = info["rect"]
+        self.show_image(rect, title=f"fire_wavepix: order {31 - islit} line tilts", limits=(-100.0, hi), mode=None)
+        ns, nspec = np.shape(rect)
+        self.zoom(900.0 / nspec, max(min(600.0 / ns, 16.0), 900.0 / nspec))   # stretch the thin order vertically
         self.regions(tilt_regions(info["xfit"], info.get("xpos")))
         return True
 
@@ -701,6 +710,8 @@ class XPADisplay(Display):
         t0 = time.monotonic()
         while time.monotonic() - t0 < wait:
             if self.available():
+                self.set("width", "1000")         # room for a whole 2048x2048 frame at zoom to fit
+                self.set("height", "900")
                 return True
             if self.proc.poll() is not None:
                 log.warning("ds9 exited during start-up (status %s)", self.proc.returncode)
@@ -815,6 +826,14 @@ class XPADisplay(Display):
         if self.ensure():
             self.set("lock", "crosshair", "image")
             self.set("lock", "frame", "image")
+
+    def zoom(self, x: float | str = "fit", y: float | None = None) -> None:
+        if not self.ensure():
+            return
+        if x == "fit":
+            self.set("zoom", "to", "fit")
+        else:
+            self.set("zoom", "to", f"{float(x):.4g}", f"{float(y if y is not None else x):.4g}")
 
     def save_png(self, path: str) -> bool:
         """``xpaset -p <t> saveimage png <path>`` (what the ds9 window shows, overlays included)."""

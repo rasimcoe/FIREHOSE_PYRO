@@ -517,7 +517,7 @@ def test_xpa_command_strings():
     assert D.xpa_get_cmd("ds9", "frame") == ["xpaget", "ds9", "frame"]
     assert D.scale_args((0.5, 1.5)) == [["scale", "linear"], ["scale", "limits", "0.5", "1.5"]]
     assert D.scale_args(mode="zscale") == [["scale", "linear"], ["scale", "mode", "zscale"]]
-    assert D.scale_args(mode="histequ") == [["scale", "histequ"]]
+    assert D.scale_args(mode="histequ") == [["scale", "histequ"], ["scale", "mode", "minmax"]]
 
 
 def test_xpa_display_with_fake_runner(tmp_path):

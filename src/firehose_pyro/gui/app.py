@@ -55,8 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("FIREHOSE")
     redux = args.redux and os.path.abspath(args.redux).rstrip("/") + "/"
     raw = args.raw and os.path.abspath(args.raw).rstrip("/") + "/"
-    win = FirehoseWindow(rawdir=raw, reduxdir=redux, display=make_display(args.display, xpa_dir=args.xpa_dir, ds9=args.ds9), base_prefs=base,
-                         strctname=args.struct)
+    display = make_display(args.display, xpa_dir=args.xpa_dir, ds9=args.ds9)
+    win = FirehoseWindow(rawdir=raw, reduxdir=redux, display=display, base_prefs=base, strctname=args.struct)
     if args.load:
         win.on_load_struct()
     win.show()

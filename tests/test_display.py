@@ -231,7 +231,7 @@ def test_xatv_adapters_on_null_display():
     d.log.clear()
     left = np.tile(np.arange(21)[:, None] * 90.0 + 100, (1, 100))
     d.show_orders(img, left, left + 50)
-    assert d.log[0].info["mode"] == "histequ" and "text={31}" in d.log[1].info["text"]
+    assert d.log[0].info["mode"] == "zscale" and "text={31}" in d.log[1].info["text"]
 
 
 # ----------------------------------------------------------------- aperture helpers
@@ -292,8 +292,9 @@ def test_marks_from_regions_and_answer():
 
 def test_findobj_accepts_tool_answer_and_none(monkeypatch):
     """The tool's answer drives fire_findobj; None falls back to the automated finder."""
-    from firehose_pyro.echelle import findobj as F
     from test_findobj import _image, _tset
+
+    from firehose_pyro.echelle import findobj as F
     monkeypatch.setattr(F, "fire_ordermask",
                         lambda tset, fsr=False, **kw: np.where(F.slits2mask(tset) > 0, 32 - F.slits2mask(tset), 0))
     ts = _tset()
@@ -333,8 +334,9 @@ def test_edge_helpers():
 
 
 def test_traceorders_edit_hook_gets_image_and_row():
-    from firehose_pyro.echelle import trace as T
     from test_trace import _synthetic_flat
+
+    from firehose_pyro.echelle import trace as T
     img = _synthetic_flat()[0]
     seen = {}
 
