@@ -155,15 +155,29 @@ the IDL fields on top.
 
 | IDL | Qt | Handler | Status |
 |---|---|---|---|
-| Correct Tellurics (`go_sensfunc`, 350×100) | `QPushButton` 350×100 | `on_go_sensfunc` → lazy `firehose_pyro.telluric.fire_telluric` (or `run_telluric`) | stub until Phase 4 lands ("not available yet") |
+| Correct Tellurics (`go_sensfunc`, 350×100) | `QPushButton` 350×100 | `on_go_sensfunc` → lazy `firehose_pyro.telluric.fire_telluric` (or `run_telluric`) | wired |
 | Choose targets to calibrate tellurics `WIDGET_TREE(ysize=140)` | `QTreeWidget` (height 140): object folders, `Obj_NNNN.fits` leaves | `populate_telluric_tree` / `extracted_tree` | wired |
 | double-click on a leaf (`telluric_leaf`, `ev.clicks EQ 2`) | `itemDoubleClicked` | `on_telluric_leaf` → `on_go_sensfunc` | wired (IDL passed undefined `clobber`/`quick`/`rawpath` here; the checkbox values are used) |
 | Reset Telluric Correction (`xtell_clobber`) / Quick (`xtell_quick`) | `QCheckBox` (IDL tooltips) | `clobber=` / `quick=` | wired |
 | Rebuild Telluric File Tree (`rebuild_telluric_tree`) | `QPushButton` | `on_rebuild_telluric_tree` | wired |
-| xtellcor interactive panels | `telluric_interactive_hook` passed as `interactive=` | stub (Phase 6) |
+| xtellcor interactive panels | `telluric_interactive_hook` = `gui.telluric_panels.TelluricInteractive(self, self.bridge)` passed as `interactive=` | panels open on the GUI thread via `GuiBridge` while `fire_telluric` waits on the worker | wired (Phase 6) |
 
-Expected Phase-4 call (keyword arguments are filtered to the function's signature):
-`fire_telluric(fs, objstrfile=, clobber=, quick=, name=, rawpath=, reduxdir=, interactive=)`.
+Call: `fire_telluric(fs, objstrfile=, clobber=, quick=, name=, rawpath=, reduxdir=, outdir=, interactive=)`.
+A cancelled panel returns `TelluricRun(cancelled=True)` and nothing is written.
+
+### xtellcor panels (`gui/telluric_panels/`, Phase 6)
+
+| IDL widget | Qt | Notes |
+|---|---|---|
+| `fire_telluric` exposure chooser (View Extraction / Cancel / Continue, `/MULTIPLE` list) | `ChooseTelluricsDialog` | View Extraction overplots ≤2 exposures (x_splot) |
+| `fire_xtellcor` (steps 1–5, Done, Help) | `XtellcorPanel` | IP method shown disabled; only default units; output-format/aperture widgets omitted; Write = accept, `fire_telluric` writes |
+| `xconkern` (Window radio, Fit Degree 1–15, Fit Continuum, Clear, Construct Kernel, Retry, Accept) | `XconkernPanel` | keys n s m x y z i o w c; vegaconv result plot in window 2 |
+| `xscalelines` (Vshift, Reset Control Points, Spectrum/Order/Atmosphere, X/Y Min/Max, Accept) | `XscalelinesPanel` | drag control points; keys e f u x y z i o w c; + Point/Scale numeric edit |
+| `fire_xfindshift` (Auto Find, Shift, RMS, two plots + min/max fields, Accept) | `XfindshiftPanel` | + Order droplist, slider/spin box (live), Copy to All, Auto-fit All; keys s x y z i o w c |
+| `fire_xtellcor_finish` (Load, Get Shift, Apply to All Orders, Correct Spectrum) | `FinishPanel` | loads on opening; "Apply to All Orders" runs the auto-fit (as IDL) |
+
+The kernel choices and the xscalelines state are recorded in the tellspec header
+(`KC*`, `XS*`; `telluric.xtellcor.CHOICE_KEYWORDS`).
 
 ## Combine tab
 

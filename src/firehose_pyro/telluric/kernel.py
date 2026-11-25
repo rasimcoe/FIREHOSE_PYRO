@@ -14,7 +14,8 @@ Ports of the numerical parts of:
 
 The widget GUI choices are explicit arguments here: the kernel order (IDL default: the
 6th order of the list, order 26), the continuum regions and fit degree (IDL droplist default 6),
-and the line region. They are not recorded in any IDL product.
+and the line region. IDL recorded none of them; the port writes them to the tellspec header
+(``KC*`` keywords, :data:`firehose_pyro.telluric.xtellcor.CHOICE_KEYWORDS`).
 
 IDL quirks reproduced (flagged ``# IDL:``):
 

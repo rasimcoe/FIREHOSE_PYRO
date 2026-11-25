@@ -12,8 +12,10 @@ writer) and the :class:`~firehose_pyro.telluric.kernel.KernelResult`.
 
 Deviations from IDL (documented in ``HELP`` too):
 
-* the normalised-window y range is computed from ``nflux - 1`` (IDL computed it from ``nflux``
-  but plots ``nflux - 1``, so its initial range missed the data);
+* the normalised-window y range is computed from ``nflux - 1`` over the continuum-fit span
+  (IDL computed it from ``nflux`` over the whole order but plots ``nflux - 1``, so its initial
+  range missed the data);
+* the kernel window shows a placeholder until a kernel is built;
 * ``i``/``o`` zoom the x range when no zoom mode is active (IDL: no-op);
 * a ``KernelChoice`` passed in (e.g. recorded in an existing tellspec header) pre-fills the
   regions and degree and runs Fit Continuum + Construct Kernel once (IDL started empty).
@@ -60,7 +62,7 @@ Mouse: left button only. Clicks act on release (as in IDL)."""
 
 
 class XconkernPanel(IdlPlotDialog):
-    """``xconkern``: returns ``choice()`` / ``result`` after ``exec() == Accepted``."""
+    """``xconkern``: returns ``choice()`` / ``kres`` (the KernelResult) after ``exec() == Accepted``."""
 
     HELP = HELP
 
@@ -85,7 +87,7 @@ class XconkernPanel(IdlPlotDialog):
         self.modlinereg = False
         self.fit_normreg: list[tuple[float, float]] = []
         self.fit_degree = 6
-        self.result: KernelResult | None = None
+        self.kres: KernelResult | None = None
         self.activewin = 1
         self._build()
         good = self.wave[self.wave > 0]
@@ -94,6 +96,7 @@ class XconkernPanel(IdlPlotDialog):
         if choice is not None:
             self.prefill(choice)
         self.redraw()
+        self.redraw_kernel()
 
     # ------------------------------------------------------------------ layout
     def _build(self) -> None:
@@ -220,9 +223,14 @@ class XconkernPanel(IdlPlotDialog):
         self.fit_degree = self.degree
         self.plotnormfit = True
         self.plotnormspec = True
-        t = np.sort(self.nflux[np.isfinite(self.nflux)]) - 1.0
+        # IDL took the 2/98% points of nflux (but plots nflux-1); here of nflux-1 over the
+        # continuum-fit span, so the line is in view.
+        lo, hi = min(r[0] for r in regs), max(r[1] for r in regs)
+        sel = (self.wave >= lo) & (self.wave <= hi) & np.isfinite(self.nflux)
+        t = np.sort(self.nflux[sel] if sel.sum() > 10 else self.nflux[np.isfinite(self.nflux)]) - 1.0
         n = t.size
-        yr = [float(t[int(0.02 * n)] - 0.1), float(t[int(0.98 * n)] + 0.1)]
+        pad = 0.2 * (t[int(0.98 * n)] - t[int(0.02 * n)]) + 0.02
+        yr = [float(t[int(0.02 * n)] - pad), float(t[int(0.98 * n)] + pad)]
         xr = list(self.win1.xrange if self.activewin == 1 else self.win1_ranges[0])
         self.win2_ranges = (xr, yr, xr, list(yr))
         if self.activewin == 2:
@@ -237,7 +245,7 @@ class XconkernPanel(IdlPlotDialog):
         self.plotnormfit = self.plotnormspec = False
         self.coeffs = None
         self.mode = "None"
-        self.result = None
+        self.kres = None
         self.redraw()
 
     def clear_line_region(self) -> None:
@@ -253,13 +261,13 @@ class XconkernPanel(IdlPlotDialog):
             self.error("Please fit the continuum first.")
             return
         try:
-            self.result = xconkern(self.wave, self.flux, self.vega, self.fit_normreg, self.linereg,
+            self.kres = xconkern(self.wave, self.flux, self.vega, self.fit_normreg, self.linereg,
                                    degree=self.fit_degree, nflux=self.nflux)
         except Exception as e:   # noqa: BLE001 - a bad region choice must not kill the panel
             self.error(f"Kernel construction failed: {e}")
             return
-        self.message.setText(f"Vshift = {self.result.vshift:.3f} km/s, scale = {self.result.scale:.4f}, "
-                             f"max dev = {100 * self.result.maxdev:.2f}%, rms dev = {100 * self.result.rmsdev:.2f}%")
+        self.message.setText(f"Vshift = {self.kres.vshift:.3f} km/s, scale = {self.kres.scale:.4f}, "
+                             f"max dev = {100 * self.kres.maxdev:.2f}%, rms dev = {100 * self.kres.rmsdev:.2f}%")
         self.redraw_kernel()
 
     def retry(self) -> None:
@@ -272,7 +280,7 @@ class XconkernPanel(IdlPlotDialog):
                             degree=int(self.fit_degree), order=self.order)
 
     def on_accept(self) -> None:
-        if self.result is None:
+        if self.kres is None:
             self.error("xconkern: ERROR! Complete all steps before accepting kernel!")
             return
         self.accept()
@@ -370,6 +378,8 @@ class XconkernPanel(IdlPlotDialog):
                 z = (self.awave > w.xrange[0]) & (self.awave < w.xrange[1])
                 axa.plot(self.awave[z], self.atrans[z], color=COLORS["atmos"], drawstyle="steps-mid", lw=0.8)
                 axa.set_ylim(0, 1)
+                axa.yaxis.tick_right()
+                axa.yaxis.set_label_position("right")
                 axa.set_ylabel("Atmos", color="0.5")
             ax.set_zorder(axa.get_zorder() + 1)
             ax.patch.set_visible(False)
@@ -411,8 +421,12 @@ class XconkernPanel(IdlPlotDialog):
         """``vegaconv``'s result plot (``WID=plotwin2``)."""
         ax = self.ax_kernel
         ax.clear()
-        r = self.result
+        r = self.kres
         if r is None or r.plot is None:
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.text(0.5, 0.5, "Construct Kernel to see the A0 V line, Vega and the convolved model",
+                    transform=ax.transAxes, ha="center", va="center", color="0.5")
             self.canvas2.draw_idle()
             return
         p = r.plot

@@ -114,7 +114,7 @@ class _StepDialog(QDialog):
 
 
 class XtellcorPanel(_StepDialog):
-    """``fire_xtellcor``. After ``exec() == Accepted``, ``result`` is the :class:`XtellcorResult`."""
+    """``fire_xtellcor``. After ``exec() == Accepted``, ``xt_result`` is the :class:`XtellcorResult`."""
 
     HELP = XTELLCOR_HELP
 
@@ -139,7 +139,7 @@ class XtellcorPanel(_StepDialog):
         self.sl: ScaleLines | None = None
         self.tellspec = self.vegaspec = None
         self.shifts = None
-        self.result: xt.XtellcorResult | None = None
+        self.xt_result: xt.XtellcorResult | None = None
         self._build(stdfile, objfile, bmag, vmag, outname)
         self.load_spectra(std=std, obj=obj)
 
@@ -340,11 +340,11 @@ class XtellcorPanel(_StepDialog):
         prefill = self.prefill_choice if (self.prefill_choice and self.prefill_choice.order in (None, order)) else None
         dlg = XconkernPanel(self.std.spec[idx, 0], self.std.spec[idx, 1], self.vega, self.atrans, order=order,
                             choice=prefill, parent=self)
-        if not self.run_dialog(dlg) or dlg.result is None:
+        if not self.run_dialog(dlg) or dlg.kres is None:
             return False
-        self.kernel_result = dlg.result
+        self.kernel_result = dlg.kres
         self.kernel_choice = dlg.choice()
-        self.kernels = order_kernels(dlg.result.kernel, self.std.disp.astype(np.float64), idx)
+        self.kernels = order_kernels(dlg.kres.kernel, self.std.disp.astype(np.float64), idx)
         self.cont = 2
         self.sl = None
         self.message.setText(f"Kernel from order {order}: vshift {self.kernel_result.vshift:.3f} km/s, "
@@ -428,7 +428,7 @@ class XtellcorPanel(_StepDialog):
         if not self._need(5):
             return False
         self.outname = self.oname_fld.text().strip()
-        self.result = self.build_result()
+        self.xt_result = self.build_result()
         self.accept()
         return True
 

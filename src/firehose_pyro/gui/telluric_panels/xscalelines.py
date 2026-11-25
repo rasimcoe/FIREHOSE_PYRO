@@ -15,7 +15,8 @@ from :func:`~firehose_pyro.telluric.scalelines.estimate_scale` and the ``f`` cut
 
 Deviations from IDL: a ``Point:``/``Scale:`` row edits the selected control point numerically
 (IDL: drag only); ``i`` zooms in (IDL had only ``o``); the Throughputs toggle (SpeX ShortXD only)
-is omitted.
+is omitted; switching to the Object spectrum sets the y range from the 0.5/99.5% points
+(IDL: min/max, dominated by hot pixels); cut regions are shaded.
 """
 from __future__ import annotations
 
@@ -253,8 +254,10 @@ class XscalelinesPanel(IdlPlotDialog):
             w.xrange = list(xr)
         wave, s = self.spec
         z = (wave > xr[0]) & (wave < xr[1]) & np.isfinite(s)
-        if z.any():
-            self.win_spec.yrange = [float(np.min(s[z])), float(np.max(s[z]))]
+        if z.any():     # IDL: min/max in the x range; 0.5/99.5% points here (single hot pixels dominated)
+            lo, hi = np.percentile(s[z], [0.5, 99.5])
+            pad = 0.05 * (hi - lo)
+            self.win_spec.yrange = [float(lo - pad), float(hi + pad)]
         self.redraw()
 
     def on_atmos(self, on: bool) -> None:

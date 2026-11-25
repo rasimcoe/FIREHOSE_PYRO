@@ -52,7 +52,7 @@ class TelluricInteractive:
         def run():
             dlg = XtellcorPanel(stdfile, objfile, bmag, vmag, std=std, obj=obj, kernel_choice=kernel_choice,
                                 scale_edit=scale_edit, shifts=shifts, name=name, outname=outname, parent=self.parent)
-            return dlg.result if self._run(dlg) else None
+            return dlg.xt_result if self._run(dlg) else None
         return self._call(run)
 
     def finish_shifts(self, tellspec_file, obj, shifts=None, objfile="", name=None):

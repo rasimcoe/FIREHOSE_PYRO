@@ -183,7 +183,7 @@ class FirehoseWindow(QMainWindow):
         self.actions: dict[str, QAction] = {}
         self.last_result = None
         # Phase-6 hooks (native Qt 1D/telluric tools); None = not available yet
-        from firehose_pyro.gui.telluric_panels import TelluricInteractive   # panels load matplotlib lazily
+        from firehose_pyro.gui.telluric_panels import TelluricInteractive  # panels load matplotlib lazily
         self.telluric_interactive_hook = TelluricInteractive(self, self.bridge)
         self.spectrum_viewer_hook: Callable | None = None
         self.findobj_inter_hook: Callable | None = None

@@ -33,6 +33,12 @@ products:
   Obj_2027: SIG lower by 0.02% median.)
 * both writers multiply the object structure's ``SKY`` by the correction every time they run
   (re-running accumulates); ``WAVE`` is rewritten as ``float32(wave/1e4)*1e4``.
+
+Port addition (punch list 50): :func:`write_products` records the xconkern choice and the
+xscalelines state in the tellspec header (:data:`CHOICE_KEYWORDS`: ``KCMETHOD``, ``KCORDER``,
+``KCDEGREE``, ``KCTWF``, ``KCLINE1/2``, ``KCNNORM``, ``KCNnnA/B``, ``XSVSHIFT``, ``XSSCALE``,
+``XSCPoo``, ``XSCUToo``); :func:`recorded_choices` reads them back (``fire_telluric`` uses them
+when rebuilding with ``clobber`` and no explicit ``kernel_choice``).
 """
 from __future__ import annotations
 
