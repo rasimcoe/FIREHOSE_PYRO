@@ -64,7 +64,7 @@ def candidate_files(fire, target: str) -> list[str]:
 
 
 def combine_target(objfiles: Iterable[str | Path], target: str, out_dir: str | Path, orders: bool = False,
-                   user_weights=None) -> TargetResult:
+                   user_weights=None, fix_overlap_sigma: bool = False) -> TargetResult:
     """Steps 2-4 of ``fire_guicombine`` for one target, given its candidate object files."""
     res = TargetResult(target)
     allobj, header, total_exptime = [], None, 0.0
@@ -91,7 +91,8 @@ def combine_target(objfiles: Iterable[str | Path], target: str, out_dir: str | P
     res.outfile = out_dir / f"{target.strip()}_F.fits"
     res.sigfile = out_dir / f"{target.strip()}_E.fits"
     res.fspec = fire_combspec(np.concatenate(allobj), user_weights=user_weights)
-    res.spec = fire_1dspec(res.fspec, res.outfile, res.sigfile, hdr=header, zero=True)
+    res.spec = fire_1dspec(res.fspec, res.outfile, res.sigfile, hdr=header, zero=True,
+                           fix_overlap_sigma=fix_overlap_sigma)
     if orders:
         fire_multispec(res.fspec, res.outfile, res.sigfile, hdr=header)
     return res
@@ -104,7 +105,8 @@ def write_snr_array(snr_out: np.ndarray, path: str | Path) -> None:
 
 def fire_guicombine(fire, targets: Iterable[str], redux_dir: str | Path, out_dir: str | Path | None = None,
                     orders: bool = False, snr_dir: str | Path | None = None,
-                    select_files: Callable[[str, list[str]], list[str]] | None = None) -> list[TargetResult]:
+                    select_files: Callable[[str, list[str]], list[str]] | None = None,
+                    fix_overlap_sigma: bool = False) -> list[TargetResult]:
     """Port of ``Flux/fire_guicombine.pro``.
 
     ``fire``: a :class:`firehose_pyro.io.firestrct.FireStruct` (or any iterable of records with
@@ -122,7 +124,8 @@ def fire_guicombine(fire, targets: Iterable[str], redux_dir: str | Path, out_dir
             break   # IDL returns here
         if select_files is not None:
             files = select_files(targ, files)
-        res = combine_target([redux_dir / f for f in files], targ, out_dir, orders=orders)
+        res = combine_target([redux_dir / f for f in files], targ, out_dir, orders=orders,
+                             fix_overlap_sigma=fix_overlap_sigma)
         if res.fspec is not None and res.fspec.nexp > 1 and res.fspec.snr_out.sum() > 0:
             snr_dir.mkdir(parents=True, exist_ok=True)
             write_snr_array(res.fspec.snr_out, snr_dir / "snr_array.fits")
