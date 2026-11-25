@@ -1,4 +1,12 @@
 {
- "2030_2031": {"order": 26, "degree": 6, "normreg": [[0.98969, 0.99748], [1.0127, 1.02482]],
-               "linereg": [0.998985, 1.010935]}
+ "_comment": "xconkern clicks of the 2019 run, recovered by differential-evolution search (kernel order 26, Fit Degree 6) for the choice whose kernel reproduces the IDL _tellspec model in order 26 (median 1-4e-6) and the HISTORY vshift/maxdev/rmsdev (within 0.3%). Not unique at the pixel level; any choice in the same pixel cells is equivalent.",
+ "2030_2031": {"order": 26, "degree": 6,
+               "normreg": [[0.9891306113589158, 0.9966266230105929], [1.0123135725339136, 1.0210256802651388]],
+               "linereg": [0.998983998945369, 1.0109410842892173]},
+ "3027_3028": {"order": 26, "degree": 6,
+               "normreg": [[0.9904382333022586, 0.9965090841530661], [1.0108105102124576, 1.0252796960500666]],
+               "linereg": [0.9984195646163511, 1.011706670183186]},
+ "3034_3035": {"order": 26, "degree": 6,
+               "normreg": [[0.9888815063577007, 1.0005278929487863], [1.0121231218932656, 1.0213270195108999]],
+               "linereg": [0.9986059485460661, 1.0115078051359847]}
 }

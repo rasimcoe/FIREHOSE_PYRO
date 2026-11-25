@@ -235,7 +235,7 @@ KERNEL_CHOICES = json.loads((Path(__file__).parent / "data" / "telluric_jan19_ke
 
 
 @needs_bundle
-@pytest.mark.parametrize("pair", sorted(KERNEL_CHOICES))
+@pytest.mark.parametrize("pair", sorted(k for k in KERNEL_CHOICES if not k.startswith("_")))
 def test_full_xtellcor_chain(pair):
     """Whole ``fire_xtellcor`` chain (normalise, xconkern, rescale kernels, xscalelines defaults,
     contellspec) vs the IDL ``_tellspec`` in all 21 orders.
