@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+import warnings
 from collections import Counter
 from collections.abc import Iterable
 
@@ -39,7 +40,11 @@ def sxpar(hdr: fits.Header | None, key: str):
 def read_header(path: str) -> fits.Header | None:
     """Primary header of a FITS file, or None if unreadable (IDL ``headfits``)."""
     try:
-        return fits.getheader(path, 0)
+        with warnings.catch_warnings():
+            # FIRE's acquisition software omits the final 2880-byte padding block;
+            # the data are complete, so astropy's "may have been truncated" is noise.
+            warnings.filterwarnings("ignore", message="File may have been truncated")
+            return fits.getheader(path, 0)
     except (OSError, ValueError) as e:
         log.warning("could not read header of %s: %s", path, e)
         return None

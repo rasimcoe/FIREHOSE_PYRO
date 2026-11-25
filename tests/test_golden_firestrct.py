@@ -6,9 +6,11 @@ For each bundle ``<FIREHOSE_GOLDEN>/<night>/`` with ``redux/firestrct.fits`` and
    classification and calibration matching.
 
 Differences in (2) can be legitimate: the user may have edited the structure
-in the GUI or with a script after generating it (see the bundle's NOTES.txt),
-or a documented deviation may apply (mkstrct.py docstring). The failure message
-lists every differing field per frame, for review.
+in the GUI or with a script after generating it, or a documented deviation may
+apply (mkstrct.py docstring). Known hand edits go in ``<bundle>/edits.txt``, a
+standard FIREHOSE edit script (``firestrct_script.txt`` format) that is applied
+to the Python rebuild before comparing. The failure message lists every
+remaining differing field per frame, for review.
 """
 import math
 import os
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from firehose_pyro.io.edit_script import run_script
 from firehose_pyro.io.firestrct import FIELD_NAMES, FireStruct
 from firehose_pyro.io.mkstrct import build_firestrct, list_flat_products
 from firehose_pyro.validation.golden import golden_root
@@ -67,6 +70,10 @@ def test_rebuild_matches_idl(bundle, monkeypatch):
     flats = list_flat_products(".")
     flats = {k: [os.path.relpath(p, ".") for p in v] for k, v in flats.items()}
     py = build_firestrct(str(bundle / "raw"), **flats)
+    edits = bundle / "edits.txt"
+    if edits.is_file():                               # hand edits the user made to the IDL structure
+        res = run_script(py, str(edits), rawpath=str(bundle / "raw") + "/")
+        assert not res.errors, res.errors
     diffs = []
     for r in py:
         ref = idl.get(r.fitsfile)
