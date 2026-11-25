@@ -30,14 +30,42 @@ Deviations from IDL (documented, flagged for the owner):
   recentering is clamped to +/-0.1 pix), and the 24 recentering iterations
   that follow erase sub-pixel differences in the seed.
 * The ``x_fndpeaks`` fallback, used by IDL only when ``fire_find_edges`` does
-  not return 21 edges, is not ported: we raise :class:`TraceError` instead
-  (or let an ``edit_edges`` callback supply the edges, which replaces the
-  ``/INTER`` ``f_splot`` editing).
+  not return 21 edges, is not ported. Instead a position-based edge pairing
+  runs (``find_edges(robust=True)``), which survives drifts of the order
+  pattern that break the IDL bookkeeping; if that fails too we raise
+  :class:`TraceError` (or an ``edit_edges`` callback supplies the edges,
+  replacing the ``/INTER`` ``f_splot`` editing). The traced orders are checked
+  against the archived wavelength map (``check_orders``), so a mis-numbering
+  cannot pass silently.
 * Several traced flats (``FIRE_COMBINE_FLATS``) are not combined here; pass a
   combined image with ``image=``.
 * The IDL ``/CHK`` display (``xatv``) becomes the optional ``chk`` callback.
 * IDL ``median(x, 4, /even)`` (inside ``djs_median``) is assumed to use the
   window ``i-2 .. i+1``; it only shifts the trace seed (see above).
+
+Drift-sensitive constants (audit, see also :mod:`firehose_pyro.echelle.drift`):
+
+* Central cut rows ``y1:y2 = 1250:1260`` and ``trace_crude`` start row 1255:
+  need all 21 orders to cross those rows; at row 1255 order 31's left edge is
+  at x~154 and order 11's right edge at x~1962, so the pattern may move by
+  about -150/+85 columns before an order leaves the cut. Tested: -80..+70
+  columns (+80 drops order 11 and is caught by the order check), +/-30 rows.
+* ``nsecs=10`` piecewise cutoff of ``fire_find_edges``: an edge near a section
+  boundary (multiples of 204.8 px) creates a spurious peak and the IDL
+  bookkeeping fails (happens at shifts of -15, +30, +-60 columns for Jan 2019);
+  handled by the robust pairing fallback.
+* Order widths 20..300 (orders are 55-115 px wide), ``ksize``, pads, radii:
+  relative scales, not positions; not drift-sensitive.
+* Order numbering 31..11 from the left: checked against the archived
+  wavelengths (``check_orders``).
+* The 4-pixel reference border of the H2RG is fixed; edges within ``ksize`` of
+  it are poorly measured. With IDL's fitting (all rows weight 1), the parts of
+  orders 30/31 that run off the left edge at low rows make those edges depend
+  on the starting guess: under 5-30 column shifts they move by 0.1-0.8 pix RMS
+  (31L up to 5 pix at +30), while orders 29..11 follow to < 0.05 pix.
+  ``ignore_failed=True`` (off by default) fixes this (<= 0.1 pix, 1 pix for 31L
+  at +30) at the cost of moving order 31's right edge by 0.4-0.8 pix RMS and
+  order 30 by ~0.1 pix relative to IDL on the 2019 nights.
 
 IDL quirks noted (harmless, not copied): ``fire_findslits`` tests the misspelled
 keyword ``TRACEFFLAT``; ``fire_traceorders`` builds an order mask it never uses
@@ -60,7 +88,7 @@ from astropy.io import fits
 from scipy import ndimage
 from scipy.optimize import curve_fit
 
-from firehose_pyro.echelle.ordermask import ARCHIVE_SHIFT, ordermask
+from firehose_pyro.echelle.ordermask import ordermask
 from firehose_pyro.echelle.traceset import TraceSet, traceset_table, tracesets_from_table, xy2traceset
 
 log = logging.getLogger(__name__)
@@ -413,12 +441,19 @@ def find_sawtooth_peaks(mid_line: np.ndarray, cutoff: np.ndarray, min_width: int
 
 
 def find_edges(mid_line: np.ndarray, nsecs: int = 10, nord: int = NORDERS, min_order_width: int = 20,
-               max_order_width: int = 300):
+               max_order_width: int = 300, robust: bool = True):
     """Port of ``fire_find_edges`` with ``/SAW_TOOTH`` (the only mode ``fire_traceorders`` uses).
 
     ``mid_line`` is the saw-tooth-filtered cut across the orders. Returns
     ``(front_edges, back_edges, front_vals, back_vals)`` (edges as float64 pixel
     indices), or ``None`` when IDL would return its 0 error value.
+
+    ``robust=True`` (not IDL): when the IDL bookkeeping fails or does not give
+    ``nord`` orders, where IDL falls back to ``x_fndpeaks``, use
+    :func:`_pair_edges_robust` instead. The IDL path fails when an order edge
+    falls near one of the ``nsecs`` section boundaries of the piecewise-constant
+    cutoff (a spurious peak appears there), which a drift of the order pattern
+    by ~15 columns can cause. Results where the IDL path succeeds are unchanged.
     """
     mid_line = np.asarray(mid_line, dtype=np.float32)
     nx = mid_line.size
@@ -440,6 +475,18 @@ def find_edges(mid_line: np.ndarray, nsecs: int = 10, nord: int = NORDERS, min_o
     if back is None or back.size == 1:
         return None
 
+    pairs = _pair_edges_idl(front, back, nord, min_order_width, max_order_width)
+    if robust and (pairs is None or pairs[0].size != nord):
+        log.warning("fire_find_edges: IDL edge bookkeeping failed; pairing edges robustly")
+        pairs = _pair_edges_robust(front, back, mid_line, nord, min_order_width, max_order_width)
+    if pairs is None:
+        return None
+    front, back = pairs
+    return front.astype(np.float64), back.astype(np.float64), mid_line[front], mid_line[back]
+
+
+def _pair_edges_idl(front, back, nord, min_order_width, max_order_width):
+    """The edge bookkeeping of ``fire_find_edges`` (codes 1-4, width filter, drop a 22nd order)."""
     nf, nb = front.size, back.size
     if nf == nb:
         if back[0] < front[0] and front[-1] > back[-1]:
@@ -472,7 +519,39 @@ def find_edges(mid_line: np.ndarray, nsecs: int = 10, nord: int = NORDERS, min_o
         front, back = front[~badw], back[~badw]
     if front.size == nord + 1:
         front, back = front[1:], back[1:]
-    return front.astype(np.float64), back.astype(np.float64), mid_line[front], mid_line[back]
+    return front, back
+
+
+def _pair_edges_robust(front, back, mid_line, nord, min_order_width, max_order_width):
+    """Pair rising (front) and falling (back) edges by position (not IDL).
+
+    Walks the merged, sorted edge list; of several fronts in a row keeps the
+    strongest (largest ``mid_line``), of several backs the most negative; pairs
+    each front with the following back; drops pairs of implausible width; if
+    one pair too many remains, drops the first (partial order 32), as IDL does.
+    The order numbering is then checked against the archived wavelengths by
+    :func:`traceorders`.
+    """
+    ev = sorted([(int(x), +1) for x in front] + [(int(x), -1) for x in back])
+    merged = []
+    for x, kind in ev:
+        if merged and merged[-1][1] == kind:
+            px = merged[-1][0]
+            stronger = mid_line[x] > mid_line[px] if kind > 0 else mid_line[x] < mid_line[px]
+            if stronger:
+                merged[-1] = (x, kind)
+            continue
+        merged.append((x, kind))
+    pf, pb = [], []
+    for (x0, k0), (x1, k1) in zip(merged[:-1], merged[1:], strict=True):
+        if k0 > 0 and k1 < 0 and min_order_width <= x1 - x0 <= max_order_width:
+            pf.append(x0)
+            pb.append(x1)
+    if len(pf) == nord + 1:
+        pf, pb = pf[1:], pb[1:]
+    if not pf:
+        return None
+    return np.array(pf, dtype=np.int64), np.array(pb, dtype=np.int64)
 
 
 # ============================================================ order structure (OStr)
@@ -552,6 +631,9 @@ class TraceResult:
     fsum: np.ndarray
     cimg: np.ndarray = field(repr=False)
     ordermask: np.ndarray | None = field(default=None, repr=False)   # set by findslits
+    archive_match: object | None = None          # drift.ArchiveMatch, if the order check ran
+    archive_shift: int | None = None             # set by findslits
+    archive_row_shift: int | None = None         # set by findslits
 
 
 def sawtooth_image(image: np.ndarray, ksize: int = 13) -> np.ndarray:
@@ -565,13 +647,23 @@ def sawtooth_image(image: np.ndarray, ksize: int = 13) -> np.ndarray:
 def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 1260, norders: int = NORDERS,
                 radius: float = 5.0, nave: int = 7, maxshifte: float = 1.0, maxshift0: float = 0.1,
                 maxerr: float = 0.1, ncoeff: int = 4, left_pad: float = 4.0, right_pad: float = 2.0,
-                niter: int = 12, edit_edges: Callable | None = None, chk: Callable | None = None) -> TraceResult:
+                niter: int = 12, edit_edges: Callable | None = None, chk: Callable | None = None,
+                check_orders: bool = True, ignore_failed: bool = False, edge_guard: int = 4) -> TraceResult:
     """Port of ``Flat/fire_traceorders.pro`` (``fire_traceorders``, ``/CRUDE`` path).
 
     ``image``: processed (and median-filtered) trace flat, numpy ``(ny, nx)``.
     ``edit_edges(fsum, xleft, xright) -> (xleft, xright)``: optional hook replacing
     the ``/INTER`` editing; also called when automatic edge finding fails.
     ``chk(image, left_edges, right_edges)``: optional display hook (IDL ``/CHK``).
+    ``check_orders``: match the traces to the archived wavelength map
+    (:func:`firehose_pyro.echelle.drift.match_archive`) and raise
+    :class:`TraceError` unless the traced orders are 31..11 left to right (IDL
+    assumes this without checking). Not in IDL.
+    ``ignore_failed`` (not IDL, default off): give zero weight in the edge fits
+    to rows where recentering failed or the edge lies within ``ksize`` of the
+    ``edge_guard``-pixel reference border. IDL fits those rows at weight 1 with
+    the trace stuck at its previous guess, which makes the edges of orders 30/31
+    (partly off the detector at low rows) depend on the starting guess.
     """
     image = np.asarray(image, dtype=np.float32)
     ny, nx = image.shape
@@ -593,7 +685,7 @@ def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 12
         n_l = 0 if xleft is None else xleft.size
         n_r = 0 if xright is None else xright.size
         raise TraceError(f"fire_find_edges found {n_l} left / {n_r} right edges, expected {norders} "
-                         "(IDL would fall back to x_fndpeaks; not ported). Supply edges via edit_edges=.")
+                         "(after the robust pairing; IDL would try x_fndpeaks). Supply edges via edit_edges=.")
     xleft = np.sort(xleft)
     xright = np.sort(xright)
 
@@ -621,13 +713,22 @@ def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 12
     def refine(img, crutch):
         pos = np.maximum(img, 0.0)
         xfit = crutch
+        lo, hi = edge_guard + ksize, nx - 1 - edge_guard - ksize
+
+        def wts(xp, xe):
+            if not ignore_failed:
+                return None                                  # IDL: every row, failed or not, weight 1
+            return ((xe < 999) & (xp > lo) & (xp < hi)).astype(np.float64)
+
         for i in range(1, niter + 1):
             rad = 3.0 * ksize if i < niter // 3 else (ksize if i < 2 * niter // 3 else ksize / 2.0)
-            xp, _ = trace_fweight(pos, xfit.astype(np.float32), irows, radius=rad)
-            _, xfit, _ = xy2traceset(rows, xp.astype(np.float32), ncoeff=5, maxdev=1.0, dims=(nx, ny))
+            xp, xe = trace_fweight(pos, xfit.astype(np.float32), irows, radius=rad)
+            _, xfit, _ = xy2traceset(rows, xp.astype(np.float32), ncoeff=5, maxdev=1.0, dims=(nx, ny),
+                                     invvar=wts(xp, xe))
         for _ in range(niter):
-            xp, _ = trace_gweight(pos, xfit.astype(np.float32), irows, sigma=ksize / 3.0 / 2.3548)
-            tset, xfit, _ = xy2traceset(rows, xp.astype(np.float32), ncoeff=5, maxdev=1.0, dims=(nx, ny))
+            xp, xe = trace_gweight(pos, xfit.astype(np.float32), irows, sigma=ksize / 3.0 / 2.3548)
+            tset, xfit, _ = xy2traceset(rows, xp.astype(np.float32), ncoeff=5, maxdev=1.0, dims=(nx, ny),
+                                        invvar=wts(xp, xe))
         return tset
 
     cimg64 = cimg.astype(np.float64)
@@ -647,9 +748,18 @@ def traceorders(image: np.ndarray, ksize: int = 13, y1: int = 1250, y2: int = 12
     rhc[:, :5] = right_set.coeff
     ostr = OrderStruct(order=(TOP_ORDER - np.arange(norders)).astype(np.int16), lhedg=xl.astype(np.float32),
                        rhedg=xr.astype(np.float32), lhc=lhc, rhc=rhc)
+    match = None
+    if check_orders:
+        from firehose_pyro.echelle.drift import match_archive
+        match = match_archive((left_set, right_set))
+        expect = TOP_ORDER - np.arange(norders)
+        if not np.array_equal(match.orders, expect):
+            raise TraceError(f"traced orders are {match.orders.tolist()} by the archived wavelengths, "
+                             f"not {expect.tolist()} as fire_traceorders assumes")
+        log.info("order check: orders 31..11 confirmed; archive offset %.2f pix (rms %.2f)", match.offset, match.rms)
     if chk is not None:
         chk(image, pl.eval(), pr.eval())
-    return TraceResult((pl, pr), left_set, right_set, ostr, xstart, xend, fsum, cimg)
+    return TraceResult((pl, pr), left_set, right_set, ostr, xstart, xend, fsum, cimg, archive_match=match)
 
 
 # ============================================================ Orders file I/O
@@ -680,7 +790,8 @@ def read_orders(path: str | os.PathLike) -> tuple[np.ndarray, tuple[TraceSet, Tr
 # ============================================================ fire_findslits
 def findslits(traceflat: str | Sequence[str], orderfile: str | os.PathLike | None = None,
               ordr_str_file: str | os.PathLike | None = None, image: np.ndarray | None = None,
-              clobber: bool = True, archive_shift: int = ARCHIVE_SHIFT, edit_edges: Callable | None = None,
+              clobber: bool = True, archive_shift: int | str = "auto", archive_row_shift: int = 0,
+              edit_edges: Callable | None = None,
               chk: Callable | None = None) -> TraceResult | None:
     """Port of ``Flat/fire_findslits.pro`` (``fire_findslits``).
 
@@ -689,6 +800,11 @@ def findslits(traceflat: str | Sequence[str], orderfile: str | os.PathLike | Non
     order mask with ``fire_ordermask(/FSR)`` and writes ``orderfile`` /
     ``ordr_str_file`` if given. Several flats need a pre-combined ``image``
     (``FIRE_COMBINE_FLATS`` is not part of this stage).
+
+    ``archive_shift='auto'`` measures the archive shift from the raw traces
+    (``drift.auto_archive_shift(kind='traced')``; 44 on the Jan 2019 nights); it
+    is recorded as ARCSHIFT (row shift ARCYSHFT, measured offset ARCOFFS) in the
+    Orders header. An integer ``archive_shift`` (with ``archive_row_shift``) overrides.
 
     Returns ``None`` (like IDL's 0) if ``orderfile`` exists and ``clobber`` is False.
     """
@@ -706,8 +822,20 @@ def findslits(traceflat: str | Sequence[str], orderfile: str | os.PathLike | Non
         image, hdr = frame.flux, frame.hdr
     trcimg = idl_median_filter(np.asarray(image, dtype=np.float32), 5)
     res = traceorders(trcimg, ksize=13, edit_edges=edit_edges, chk=chk)
-    omask = ordermask(res.tset_slits, fsr=True, archive_shift=archive_shift)
+    if archive_shift == "auto":
+        from firehose_pyro.echelle.drift import auto_archive_shift
+        archive_shift, archive_row_shift, match = auto_archive_shift((res.left, res.right), kind="traced")
+        res.archive_match = match
+    res.archive_shift = int(archive_shift)
+    res.archive_row_shift = int(archive_row_shift)
+    omask = ordermask(res.tset_slits, fsr=True, archive_shift=res.archive_shift,
+                      archive_row_shift=res.archive_row_shift)
     if orderfile is not None:
+        hdr = fits.Header() if hdr is None else hdr.copy()
+        hdr["ARCSHIFT"] = (res.archive_shift, "wvmap archive column shift used for /FSR")
+        hdr["ARCYSHFT"] = (res.archive_row_shift, "wvmap archive row shift used for /FSR")
+        if res.archive_match is not None:
+            hdr["ARCOFFS"] = (round(res.archive_match.offset, 3), "measured trace-archive offset at x=1024 (pix)")
         write_orders(orderfile, omask, res.tset_slits, header=hdr, flats=[str(f) for f in files])
     if ordr_str_file is not None:
         res.ordr_str.write(ordr_str_file)
