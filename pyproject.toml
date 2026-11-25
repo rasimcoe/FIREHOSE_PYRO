@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 firehose-run = "firehose_pyro.cli:main"
+firehose = "firehose_pyro.gui.app:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
