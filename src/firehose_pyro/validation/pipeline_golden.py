@@ -3,7 +3,8 @@
 Per order (index ``q`` = order ``31 - q``) of one exposure:
 
 * ``flux_ratio``: median of ``FX_ours / FX_idl`` over pixels where both variances are > 0
-  and ``FX_idl`` is detected at > 3 sigma (falls back to all common pixels for faint orders);
+  and ``FX_idl`` is detected at > 3 sigma; NaN if fewer than 50 such pixels (faint orders,
+  where a pixel ratio is noise: use ``dz50``/``dz95`` there); ``ndet`` is that pixel count;
 * ``sum_ratio``: ``sum(FX_ours) / sum(FX_idl)`` over the common good pixels (robust for faint
   objects, where pixel ratios are noise);
 * ``dz50``/``dz95``: median / 95th percentile of ``|FX_ours - FX_idl| / sigma_idl``;
@@ -38,6 +39,7 @@ class OrderStats:
     var_ratio: float
     dv50: float | None = None
     dv95: float | None = None
+    ndet: int = 0
 
 
 def _gz(p: Path) -> Path:
@@ -57,13 +59,13 @@ def compare_obj(ours: str | Path, idl: str | Path) -> list[OrderStats]:
             continue
         sig = np.sqrt(vb[g])
         det = np.abs(fb[g]) > 3 * sig
-        sel = det if det.sum() > 50 else np.ones_like(det)
         with np.errstate(divide="ignore", invalid="ignore"):
-            ratio = float(np.median(fa[g][sel] / fb[g][sel]))
+            ratio = float(np.median(fa[g][det] / fb[g][det])) if det.sum() >= 50 else np.nan
         dz = np.abs(fa[g] - fb[g]) / sig
         sb = fb[g].sum()
         out.append(OrderStats(31 - q, int(g.sum()), ratio, float(fa[g].sum() / sb) if sb != 0 else np.nan,
-                              float(np.median(dz)), float(np.percentile(dz, 95)), float(np.median(va[g] / vb[g]))))
+                              float(np.median(dz)), float(np.percentile(dz, 95)), float(np.median(va[g] / vb[g])),
+                              ndet=int(det.sum())))
     return out
 
 
@@ -97,10 +99,10 @@ def compare_exposure(ours_redux: str | Path, idl_redux: str | Path, frame: str, 
 
 
 def format_table(frame: str, stats: list[OrderStats]) -> str:
-    lines = [f"frame {frame}: order  n   flux_ratio  sum_ratio  dz50   dz95   var_ratio  dv50   dv95 (km/s)"]
+    lines = [f"frame {frame}: order  n  ndet flux_ratio sum_ratio  dz50   dz95   var_ratio  dv50   dv95 (km/s)"]
     for s in stats:
         dv = "" if s.dv50 is None else f"{s.dv50:6.3f} {s.dv95:6.3f}"
-        lines.append(f"         {s.order:5d} {s.n:5d} {s.flux_ratio:9.4f} {s.sum_ratio:9.4f} {s.dz50:6.3f} "
+        lines.append(f"         {s.order:5d} {s.n:5d} {s.ndet:5d} {s.flux_ratio:9.4f} {s.sum_ratio:9.4f} {s.dz50:6.3f} "
                      f"{s.dz95:6.3f} {s.var_ratio:9.4f}  {dv}")
     return "\n".join(lines)
 
