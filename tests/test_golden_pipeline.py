@@ -22,7 +22,10 @@ Measured (Nov 2026; flux ratio = median FX_ours/FX_IDL per order over > 3 sigma 
   median <= 0.11 except order 11 (0.26), p95 <= 0.72 except order 11 (3.4). The per-exposure
   OH tilt map differs from IDL's by up to 0.6 pix p95 in a few orders (punch list 31), which
   feeds the sky model and is the main source of the residuals.
+* 1023 (GD50, ThAr tilts): flux ratio 0.997-1.002, variance ratio 1.0000-1.0001,
+  |dFX|/sigma median <= 0.05, p95 <= 0.23; piximg p95 <= 0.044 pix.
 * HELIO keyword (``helio_mode='idl'``) within 7 m/s of IDL.
+* Run time ~4 min per case (optimal extraction of 21 orders dominates).
 """
 import shutil
 
