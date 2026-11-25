@@ -42,7 +42,7 @@ VDISP = 1.49774e-5
 
 @cache
 def load_vega(name: str = "lvega5") -> VegaModel:
-    """Load ``lvega5`` (R~?; used by FIRE) or ``lvega99`` (low-res model) with wavelengths in microns.
+    """Load ``lvega5`` (used by FIRE; 1.5e-5 um sampling) or ``lvega99`` (SpeX LowRes15) with wavelengths in microns.
 
     ``fire_xtellcor_loadspec``: ``wvega = wvin/10000.`` (float32 arithmetic, as IDL).
     """

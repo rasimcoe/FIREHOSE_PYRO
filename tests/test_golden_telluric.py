@@ -207,3 +207,62 @@ def test_construct_tellspec_all_orders_given_kernels():
     p95 = st[:, 1]
     assert np.all(p95[1:] < 1e-3) and p95[0] < 5e-3, p95
     assert np.median(p95) < 1e-4, p95
+
+
+@needs_bundle
+def test_fire_telluric_driver_finish_path(tmp_path):
+    """``fire_telluric`` headless: combine the two A0 V exposures, find the existing ``_tellspec`` (copied
+    from IDL) and correct ``Obj_3024`` through ``fire_xtellcor_finish``; FLUX matches IDL."""
+    import shutil
+
+    from firehose_pyro.io.firestrct import read_firestrct
+    from firehose_pyro.telluric.fire_telluric import fire_telluric
+    pair, frame = "3027_3028", "Obj_3024.fits"
+    shutil.copy(REDUX / "Object" / f"Tel_{pair}_tellspec.fits", tmp_path)
+    fs = read_firestrct(str(REDUX / "firestrct.fits"))
+    shifts = [0.0 if v is None else v for v in CHOICES[pair]["frames"][frame]["shifts"]]
+    run = fire_telluric(fs, frame, REDUX, tmp_path, shifts=shifts)
+    assert Path(run.telluric).name == f"Obj_{pair}.fits"
+    ours, hdr = objstruct.read(run.corrected_obj)
+    g, _ = objstruct.read(REDUX / "Object" / frame)
+    s = _stats(ours["FLUX"], g["FLUX"], g["SIG"])
+    m = np.arange(21) != 17
+    assert np.all(s[m, 0] < 5e-5) and np.all(s[:, 1] < 4e-3)
+    assert any("telluric correction spectra" in str(h) for h in hdr["HISTORY"])
+
+
+KERNEL_CHOICES = json.loads((Path(__file__).parent / "data" / "telluric_jan19_kernel_choices.json").read_text())
+
+
+@needs_bundle
+@pytest.mark.parametrize("pair", sorted(KERNEL_CHOICES))
+def test_full_xtellcor_chain(pair):
+    """Whole ``fire_xtellcor`` chain (normalise, xconkern, rescale kernels, xscalelines defaults,
+    contellspec) vs the IDL ``_tellspec`` in all 21 orders.
+
+    The xconkern clicks (continuum regions, degree, line region) are not recorded; they were
+    recovered by searching for the choice that reproduces IDL's kernel-order model and HISTORY
+    numbers (``tests/data/telluric_jan19_kernel_choices.json``). The Vega velocity is the IDL
+    HISTORY value (our ``vegacorr`` gets it within 0.1 km/s from the same pixels).
+    """
+    from firehose_pyro.telluric.vega import load_vega
+    c = KERNEL_CHOICES[pair]
+    info = CHOICES[pair]["info"]
+    std = tio.readspec_jjb(REDUX / "Object" / f"Obj_{pair}.fits")
+    tel = tio.fire_readspec(REDUX / "Object" / f"Tel_{pair}_tellspec.fits")
+    vega = load_vega()
+    choice = xt.KernelChoice(linereg=tuple(c["linereg"]), normreg=[tuple(r) for r in c["normreg"]],
+                             degree=c["degree"])
+    kr, kernels = xt.build_kernels(std, choice, vega)
+    assert kr.vshift == pytest.approx(info["vshift"], abs=0.3)
+    assert kr.maxdev == pytest.approx(info["maxdev"], rel=0.01)
+    assert kr.rmsdev == pytest.approx(info["rmsdev"], rel=0.01)
+    sc = np.full((21, 3000), kr.scale)
+    ts, _ = xt.construct_tellspec(std, std.orders, info["bmag"], info["vmag"], kernels, sc, None, info["vshift"],
+                                  vega)
+    s = _stats(ts[:, 1], tel.spec[:, 1], tel.spec[:, 2])
+    e = _stats(ts[:, 2], tel.spec[:, 2], tel.spec[:, 2])
+    # measured (2030_2031): median |r-1| <= 1.1e-4, p95 <= 2.5e-4 in every order
+    assert np.all(s[:, 0] < c.get("tol_median", 3e-4)), s[:, 0]
+    assert np.all(s[:, 1] < c.get("tol_p95", 1e-3)), s[:, 1]
+    assert np.all(e[:, 1] < c.get("tol_p95", 1e-3)), e[:, 1]

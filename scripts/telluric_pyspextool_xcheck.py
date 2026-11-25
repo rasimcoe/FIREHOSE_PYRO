@@ -88,9 +88,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--psvenv", required=True, help="venv with pySpextool installed")
     ap.add_argument("--pair", default="2030_2031")
-    ap.add_argument("--linereg", default="0.9995,1.0110")
-    ap.add_argument("--normreg", default="0.9865,1.0071;1.0109,1.0262")
+    # default: the 2019 user's choice for 2030_2031 recovered from the IDL products
+    ap.add_argument("--linereg", default="0.998985,1.010935")
+    ap.add_argument("--normreg", default="0.98969,0.99748;1.0127,1.02482")
     ap.add_argument("--degree", type=int, default=6)
+    ap.add_argument("--reuse", action="store_true", help="reuse an existing pySpextool output file")
     args = ap.parse_args()
     redux = redux_dir()
     if redux is None:
@@ -130,7 +132,8 @@ def main() -> int:
              windows=np.array(list(zip(ALLSHIFT_MINWV, ALLSHIFT_MAXWV, strict=True))))
     outp = OUT / f"out_{pair}.npz"
     side = Path(__file__).with_name("_pyspextool_side.py")
-    subprocess.run([str(Path(args.psvenv) / "bin" / "python"), "-I", str(side), str(inp), str(outp)], check=True)
+    if not (args.reuse and outp.exists()):
+        subprocess.run([str(Path(args.psvenv) / "bin" / "python"), "-I", str(side), str(inp), str(outp)], check=True)
     ps = dict(np.load(outp, allow_pickle=True))
     # ---- numbers
     res = {"pair": pair, "science": sci, "kernel_choice": {"normreg": normreg, "linereg": linereg,
@@ -141,7 +144,7 @@ def main() -> int:
            "pyspextool": {"rv": float(ps["rv_ps"]), "ew_scale": float(ps["ew_scale_ps"]),
                           "maxdev": float(ps["maxdev_ps"]), "rmsdev": float(ps["rmsdev_ps"]),
                           "kernel_fwhm_pix": fwhm(ps["kernel_ps"])}}
-    T = {"FH": T_fh[:, 1]}
+    T = {"FH": T_fh[:, 1], "IDL2019": tio.fire_readspec(redux / "Object" / f"Tel_{pair}_tellspec.fits").spec[:, 1]}
     for v in ("V1", "V2", "V3", "V4"):
         T[v] = ps[f"T_{v}"]
     comp = {}
@@ -159,9 +162,9 @@ def main() -> int:
     qual = {}
     for k, t in T.items():
         ln, ctrl = line_residuals(t, std.spec[:, 0], hl, std.disp)
-        qual[k] = {"median_line_residual": float(np.median([x[2] for x in ln])),
-                   "mean_line_residual": float(np.mean([x[2] for x in ln])),
-                   "median_control": float(np.median(ctrl)), "per_line": ln}
+        qual[k] = {"median_line_residual": float(np.nanmedian([x[2] for x in ln])),
+                   "mean_line_residual": float(np.nanmean([x[2] for x in ln])),
+                   "median_control": float(np.nanmedian(ctrl)), "per_line": ln}
     res["H_line_residuals"] = qual
     res["shifts"] = {"firehose_allshift_wholeorder(IDL)": sh_fh.tolist(),
                      "firehose_allshift_windows": sh_fh_win.tolist(),
@@ -185,10 +188,12 @@ def main() -> int:
 
 
 def fwhm(k):
+    """FWHM (pixels) of a Gaussian fitted to the kernel core."""
+    from firehose_pyro.telluric._numerics import mpfitpeak
     k = np.asarray(k, dtype=float)
-    m = k.max()
-    above = np.flatnonzero(k >= m / 2)
-    return float(above[-1] - above[0] + 1)
+    x = np.arange(k.size, dtype=float)
+    a, _ = mpfitpeak(x, k, nterms=4)
+    return float(2.3548 * a[2])
 
 
 def plots(pair, std, T, ps, kern_fh_vega, j0, hl, kr):
@@ -201,15 +206,16 @@ def plots(pair, std, T, ps, kern_fh_vega, j0, hl, kr):
     x2 = np.arange(ps["kernel_ps"].size) - ps["kernel_ps"].size // 2
     ax[0].plot(x1, kp, label="FIREHOSE vegaconv (order 26, pixels)")
     ax[0].plot(x2, ps["kernel_ps"], label="pySpextool deconvolve_line")
-    ax[0].set_xlim(-15, 15)
+    ax[0].set_xlim(-60, 60)
     ax[0].legend()
-    ax[0].set_xlabel("pixel")
+    ax[0].set_xlabel("pixel (A0 V rotation dominates the kernel width)")
     w = std.spec[j0, 0]
+    zoom = (w > 0.995) & (w < 1.016)
     for k, t in T.items():
-        ax[1].plot(w, t[j0] / np.nanmedian(t[j0]), lw=0.6, label=k)
+        ax[1].plot(w[zoom], (t[j0] / np.nanmedian(t[j0][zoom]))[zoom], lw=0.6, label=k)
     for h in hl[(hl > w.min()) & (hl < w.max())]:
         ax[1].axvline(h * (1 + kr.vshift / C), color="k", lw=0.4, ls=":")
-    ax[1].set_ylim(0.8, 1.6)
+    ax[1].set_ylim(0.9, 1.1)
     ax[1].legend(fontsize=7)
     ax[1].set_title(f"{pair}: telluric spectrum, order 26 (normalised)")
     fig.tight_layout()
