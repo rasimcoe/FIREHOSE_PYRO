@@ -118,6 +118,10 @@ class VegaconvResult:
     scale: float
     maxdev: float
     rmsdev: float
+    #: arrays of vegaconv's final plot (``WID=``): ``wldata, fldata`` (star line - 1),
+    #: ``rvega`` (shifted Vega line - 1), ``rcvega`` (convolved, scaled Vega - 1), ``ratio``,
+    #: and the line region ``wmin, wmax``. Used by the Qt xconkern panel only.
+    plot: dict | None = field(default=None, repr=False)
 
 
 def _idl_fft(a):
@@ -186,7 +190,9 @@ def vegaconv(wave, flux, wvega, fcvega, fnvega, wmin: float, wmax: float, twf: f
     ratio = (fldata + 1.0) / (rcvega + 1.0)
     maxdev = float(np.max(np.abs(ratio - 1.0)))
     _, _, rmsdev = moments(ratio)
-    return VegaconvResult(wline, kernel, float(scale), maxdev, float(rmsdev))
+    plot = {"wldata": wldata, "fldata": fldata, "rvega": interpolv(fnvega - 1.0, wvega, wldata), "rcvega": rcvega,
+            "ratio": ratio, "wmin": float(wmin), "wmax": float(wmax)}
+    return VegaconvResult(wline, kernel, float(scale), maxdev, float(rmsdev), plot)
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +209,7 @@ class KernelResult:
     maxdev: float
     rmsdev: float
     nflux: np.ndarray = field(repr=False, default=None)
+    plot: dict | None = field(repr=False, default=None)     # VegaconvResult.plot (xconkern panel)
 
 
 def xconkern(std_wave, std_flux, vega: VegaModel, normreg, linereg, degree: int = 6, twf: float = 10.0,
@@ -226,7 +233,7 @@ def xconkern(std_wave, std_flux, vega: VegaModel, normreg, linereg, degree: int 
     wvega = wv * (1.0 + redshift)
     fnvega = fv / fc2
     r = vegaconv(std_wave, nflux, wvega, fc, fnvega, l0, l1, twf=twf)
-    return KernelResult(r.wline, r.kernel, r.scale, vshift, r.maxdev, r.rmsdev, nflux)
+    return KernelResult(r.wline, r.kernel, r.scale, vshift, r.maxdev, r.rmsdev, nflux, r.plot)
 
 
 def order_kernels(kernel, stddisp, kernel_order_index: int, vdisp: float = VDISP) -> list[np.ndarray]:

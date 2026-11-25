@@ -183,7 +183,8 @@ class FirehoseWindow(QMainWindow):
         self.actions: dict[str, QAction] = {}
         self.last_result = None
         # Phase-6 hooks (native Qt 1D/telluric tools); None = not available yet
-        self.telluric_interactive_hook: Callable | None = None
+        from firehose_pyro.gui.telluric_panels import TelluricInteractive   # panels load matplotlib lazily
+        self.telluric_interactive_hook = TelluricInteractive(self, self.bridge)
         self.spectrum_viewer_hook: Callable | None = None
         self.findobj_inter_hook: Callable | None = None
         self.trace_edit_hook: Callable | None = None
@@ -1163,12 +1164,17 @@ class FirehoseWindow(QMainWindow):
                                quick=self.xtell_quickbt.isChecked(), name=name, rawpath=self.raw_dir(),
                                reduxdir=self.redux_dir(), outdir=os.path.join(self.redux_dir(), "Object"),
                                interactive=self.telluric_interactive_hook)   # Phase 6: xtellcor Qt panels
-        # A new telluric spectrum needs the xconkern kernel choices (KernelChoice), which the Phase 6
-        # panel will supply; until then only frames whose Tel_*_tellspec.fits exists can be corrected.
+        # The panels (exposure chooser, fire_xtellcor with xconkern/xscalelines/xfindshift, or
+        # fire_xtellcor_finish) run on the GUI thread through self.bridge; the products are
+        # written by fire_telluric on the worker.
 
-        self.run_job("fire_telluric", lambda token: call_flexible(fn, fs, **kw),
-                     lambda res, el: self.say(f"Done calibrating telluric for science object {sci_object}"
-                                              + str_time(el)))
+        def done(res, el):
+            if getattr(res, "cancelled", False):
+                self.say(f"Telluric correction of {sci_object} cancelled; nothing written." + str_time(el))
+            else:
+                self.say(f"Done calibrating telluric for science object {sci_object}" + str_time(el))
+
+        self.run_job("fire_telluric", lambda token: call_flexible(fn, fs, **kw), done)
 
     # ================================================================ combine tab
     def on_go_combine(self) -> None:

@@ -128,13 +128,15 @@ def fire_stdcombine(objfiles, sigrej: float = 3.0, outfil: str | Path | None = N
 class TelluricRun:
     telluric: str
     tellspec_file: Path
-    corrected_obj: Path
+    corrected_obj: Path | None
     result: object = None
+    cancelled: bool = False
 
 
 def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Path, clobber: bool = False,
                   choose_tellurics: Callable | None = None, kernel_choice: xt.KernelChoice | None = None,
                   shifts=None, auto_shift: bool = False, rawpath: str | Path | None = None,
+                  interactive=None, quick: bool = False, name: str | None = None,
                   **xtellcor_kwargs) -> TelluricRun:
     """Headless ``fire_telluric`` for one science object structure (e.g. ``Obj_2026.fits``).
 
@@ -142,17 +144,39 @@ def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Pat
     holding ``Object/`` (inputs). ``outdir``: where products go (combined telluric,
     ``Tel_*``, corrected ``Obj_*``); existing ``Tel_*_tellspec.fits`` are looked up in
     ``outdir``. ``choose_tellurics(list_of_objfiles) -> list`` replaces the IDL selection
-    widget (default: all exposures, which are then combined). ``kernel_choice``: required
-    when the telluric spectrum has to be built.
+    widget (default: all exposures, which are then combined). ``kernel_choice``: needed
+    when the telluric spectrum has to be built; if ``None`` and an existing ``_tellspec`` (being
+    rebuilt with ``clobber``) records one (``KC*`` keywords, :data:`xtellcor.CHOICE_KEYWORDS`),
+    that choice and its recorded xscalelines edits are used.
+
+    ``interactive``: optional object standing in for the IDL widgets (the Qt panels of
+    :mod:`firehose_pyro.gui.telluric_panels`; no Qt here). Any of these methods is used if present:
+
+    * ``choose_tellurics(telobjs) -> list | None`` (``fire_telluric`` selection widget);
+    * ``xtellcor(std=, obj=, bmag=, vmag=, kernel_choice=, scale_edit=, shifts=, stdfile=, objfile=,
+      name=, outname=) -> XtellcorResult | None`` (the ``fire_xtellcor`` panel, steps 1-5);
+    * ``finish_shifts(tellspec_file=, obj=, shifts=, objfile=, name=) -> shifts | None``
+      (``fire_xtellcor_finish`` panel: per-order shifts before correcting).
+
+    ``None`` from any of them means the user cancelled: nothing is written and the returned
+    run has ``cancelled=True``. ``quick`` (IDL ``/QUICK``, cleared by ``clobber``): no selection
+    widget (all exposures; IDL took the newest matching file) and no finish panel (the stored
+    shifts are applied). ``name``: object name for panel titles.
     """
     reduxdir, outdir = Path(reduxdir), Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
+    if clobber:
+        quick = False                   # IDL: "/Clobber eradicates /Quick!"
+    if interactive is not None and choose_tellurics is None and not quick:
+        choose_tellurics = getattr(interactive, "choose_tellurics", None)
     rec = next(r for r in fire if Path(str(r.objstrfile).strip()).name == Path(objstrfile).name)
     ntell = int(rec.num_tfiles) or len([t for t in str(rec.tfiles).split(";") if t.strip()])
     telobjs = [reduxdir / "Object" / Path(rec.get("tobjstrfile", std=k + 1, donotset=True)).name
                for k in range(ntell)]
     if ntell > 1:
         chosen = choose_tellurics(telobjs) if choose_tellurics else telobjs
+        if chosen is None or len(chosen) == 0:
+            return TelluricRun("", Path(), None, cancelled=True)
         if len(chosen) == 1:
             telluric = Path(chosen[0])
         else:
@@ -167,13 +191,36 @@ def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Pat
     sci_out = outdir / Path(objstrfile).name
     obj = tio.readspec_jjb(sci_in)
     if tellcor.exists() and not clobber:
+        finish_shifts = None if quick else getattr(interactive, "finish_shifts", None)
+        if finish_shifts is not None:
+            start = tio.fire_readspec(tellcor).shifts if shifts is None else shifts
+            shifts = finish_shifts(tellspec_file=tellcor, obj=obj, shifts=np.asarray(start, dtype=np.float64),
+                                   objfile=sci_in, name=name)
+            if shifts is None:
+                return TelluricRun(str(telluric), tellcor, None, cancelled=True)
         corspec, nn, tel = xt.finish(tellcor, obj, shifts=shifts)
         xt.write_finish(sci_in, corspec, nn, tel, sci_out)
         return TelluricRun(str(telluric), tellcor, sci_out)
-    if kernel_choice is None:
-        raise ValueError("fire_telluric: kernel_choice is needed to build a new telluric spectrum")
+    scale_edit = xtellcor_kwargs.pop("scale_edit", None)
+    if tellcor.exists() and (kernel_choice is None or scale_edit is None):
+        std_orders = tio.readspec_jjb(telluric).orders
+        rec_choice, rec_edit = xt.recorded_choices(xt.read_header(tellcor), std_orders)
+        if kernel_choice is None and rec_choice is not None:
+            log.info("fire_telluric: using the kernel choice recorded in %s", tellcor.name)
+            kernel_choice = rec_choice
+            scale_edit = scale_edit or rec_edit
     std = tio.readspec_jjb(telluric)
-    res = xt.xtellcor(std, obj, bmag, vmag, kernel_choice, shifts=shifts, auto_shift=auto_shift, **xtellcor_kwargs)
+    xt_panel = getattr(interactive, "xtellcor", None)
+    if xt_panel is not None:
+        res = xt_panel(std=std, obj=obj, bmag=bmag, vmag=vmag, kernel_choice=kernel_choice, scale_edit=scale_edit,
+                       shifts=shifts, stdfile=Path(telluric), objfile=sci_in, name=name, outname=stem)
+        if res is None:
+            return TelluricRun(str(telluric), tellcor, None, cancelled=True)
+    else:
+        if kernel_choice is None:
+            raise ValueError("fire_telluric: kernel_choice is needed to build a new telluric spectrum")
+        res = xt.xtellcor(std, obj, bmag, vmag, kernel_choice, shifts=shifts, auto_shift=auto_shift,
+                          scale_edit=scale_edit, **xtellcor_kwargs)
     raw = _raw_header(telluric, rawpath)
     grism = str(raw.get("GRISM", "")) if raw is not None else ""
     stdname = str(raw.get("OBJECT", std.hdr.get("OBJECT", ""))) if raw is not None else str(std.hdr.get("OBJECT", ""))

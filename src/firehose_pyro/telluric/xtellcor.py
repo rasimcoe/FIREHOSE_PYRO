@@ -72,6 +72,117 @@ class KernelChoice:
     twf: float = 10.0
     nflux: np.ndarray | None = None
 
+    def to_header(self, hdr: fits.Header) -> fits.Header:
+        """Record the choice in ``hdr`` (port addition, punch list 50; IDL saved none of this).
+
+        Keywords (see :data:`CHOICE_KEYWORDS`): ``KCMETHOD``, ``KCORDER``, ``KCDEGREE``, ``KCTWF``,
+        ``KCLINE1``/``KCLINE2`` and ``KCNNORM`` + ``KCNnnA``/``KCNnnB`` per continuum region.
+        ``order`` must be resolved (not ``None``) and ``nflux`` is not recordable.
+        """
+        if self.nflux is not None:
+            raise ValueError("KernelChoice.to_header: a choice given as a pre-normalised spectrum can't be recorded")
+        if self.order is None:
+            raise ValueError("KernelChoice.to_header: resolve the kernel order first")
+        hdr["KCMETHOD"] = ("Deconvolution", "xconkern kernel method")
+        hdr["KCORDER"] = (int(self.order), "xconkern: order the kernel was measured in")
+        hdr["KCDEGREE"] = (int(self.degree), "xconkern: continuum polynomial degree")
+        hdr["KCTWF"] = (float(self.twf), "vegaconv: window width (power-spectrum FWHMs)")
+        l0, l1 = sorted(float(v) for v in self.linereg)
+        hdr["KCLINE1"] = (l0, "xconkern: line region start (um)")
+        hdr["KCLINE2"] = (l1, "xconkern: line region end (um)")
+        hdr["KCNNORM"] = (len(self.normreg), "xconkern: number of continuum regions")
+        for i, (a, b) in enumerate(self.normreg, start=1):
+            hdr[f"KCN{i:02d}A"] = (float(a), f"xconkern: continuum region {i} start (um)")
+            hdr[f"KCN{i:02d}B"] = (float(b), f"xconkern: continuum region {i} end (um)")
+        return hdr
+
+    @classmethod
+    def from_header(cls, hdr) -> KernelChoice | None:
+        """Inverse of :meth:`to_header`; ``None`` if the header has no recorded choice (IDL products)."""
+        if "KCLINE1" not in hdr or "KCNNORM" not in hdr:
+            return None
+        normreg = [(float(hdr[f"KCN{i:02d}A"]), float(hdr[f"KCN{i:02d}B"])) for i in range(1, int(hdr["KCNNORM"]) + 1)]
+        return cls(linereg=(float(hdr["KCLINE1"]), float(hdr["KCLINE2"])), normreg=normreg,
+                   degree=int(hdr.get("KCDEGREE", 6)), order=int(hdr["KCORDER"]) if "KCORDER" in hdr else None,
+                   twf=float(hdr.get("KCTWF", 10.0)))
+
+
+#: Header keywords written by :func:`write_products` so a telluric spectrum can be rebuilt
+#: exactly (port addition; ``nn`` = 01..99 region index, ``oo`` = order number).
+CHOICE_KEYWORDS = {
+    "KCMETHOD": "kernel method (always Deconvolution for FIRE)",
+    "KCORDER": "order the xconkern kernel was measured in",
+    "KCDEGREE": "xconkern continuum polynomial degree (Fit Degree)",
+    "KCTWF": "vegaconv window width (twf)",
+    "KCLINE1, KCLINE2": "xconkern line region (microns)",
+    "KCNNORM": "number of xconkern continuum regions",
+    "KCNnnA, KCNnnB": "continuum region nn (microns)",
+    "XSVSHIFT": "Vega velocity shift (km/s) used for the telluric spectra (xscalelines Vshift field)",
+    "XSSCALE": "initial H I line scale (EW ratio from the kernel step)",
+    "XSCPoo": "xscalelines control points of order oo as 'x:y x:y ...' (only orders the user edited)",
+    "XSCUToo": "xscalelines cut regions of order oo as 'w0:w1 ...' (only orders with cuts)",
+}
+
+
+def _fmt_pairs(pairs) -> str:
+    return " ".join(f"{float(a)!r}:{float(b)!r}" for a, b in pairs)
+
+
+def _parse_pairs(text: str) -> list[tuple[float, float]]:
+    out = []
+    for tok in str(text).split():
+        a, b = tok.split(":")
+        out.append((float(a), float(b)))
+    return out
+
+
+def scalelines_to_header(sl: ScaleLines, orders, initscale: float, hdr: fits.Header) -> fits.Header:
+    """Record the xscalelines state (port addition): ``XSVSHIFT``, ``XSSCALE``, edited ``XSCPoo``, ``XSCUToo``.
+
+    Control points are written only for orders whose points differ from the defaults
+    (all ``initscale``); ``orders[i]`` labels ``sl.cpoints[i]``.
+    """
+    hdr["XSVSHIFT"] = (float(sl.vshift), "Vega velocity shift (km/s) used")
+    hdr["XSSCALE"] = (float(initscale), "xscalelines initial H I line scale")
+    for i, order in enumerate(orders):
+        cp = np.asarray(sl.cpoints[i], dtype=np.float64)
+        if not np.all(cp[1] == initscale):
+            hdr[f"XSCP{int(order):02d}"] = (_fmt_pairs(cp.T), "xscalelines control points x:scale")
+        if sl.cutreg and i < len(sl.cutreg) and sl.cutreg[i]:
+            hdr[f"XSCUT{int(order):02d}"] = (_fmt_pairs(sl.cutreg[i]), "xscalelines cut regions (um)")
+    return hdr
+
+
+def scalelines_from_header(hdr, orders, sl: ScaleLines) -> ScaleLines:
+    """Apply recorded xscalelines edits (:func:`scalelines_to_header`) on top of default ``sl``."""
+    cps = [np.array(c, dtype=np.float64) for c in sl.cpoints]
+    cuts = [list(c) for c in (sl.cutreg or [[] for _ in cps])]
+    for i, order in enumerate(orders):
+        key = f"XSCP{int(order):02d}"
+        if key in hdr:
+            cps[i] = np.array(_parse_pairs(hdr[key]), dtype=np.float64).T
+        key = f"XSCUT{int(order):02d}"
+        if key in hdr:
+            cuts[i] = _parse_pairs(hdr[key])
+    vshift = float(hdr["XSVSHIFT"]) if "XSVSHIFT" in hdr else sl.vshift
+    return ScaleLines(cps, cuts, vshift)
+
+
+def recorded_choices(hdr, orders) -> tuple[KernelChoice | None, Callable | None]:
+    """``(kernel_choice, scale_edit)`` recorded in a tellspec header, for rebuilding it headless.
+
+    ``scale_edit`` re-applies the recorded xscalelines state (``None`` if nothing was recorded);
+    pass both to :func:`xtellcor`.
+    """
+    choice = KernelChoice.from_header(hdr)
+    if "XSVSHIFT" not in hdr:
+        return choice, None
+
+    def edit(sl: ScaleLines) -> ScaleLines:
+        return scalelines_from_header(hdr, orders, sl)
+
+    return choice, edit
+
 
 def default_kernel_order(stdorders) -> int:
     """``fire_xtellcor_event 'Construct Kernel'``: ``if stdorder eq 0 then stdorder = stdorders[5]``."""
@@ -177,6 +288,7 @@ class XtellcorResult:
     dairmass: float
     std: tio.Spectrum = field(repr=False, default=None)
     obj: tio.Spectrum = field(repr=False, default=None)
+    kernel_choice: KernelChoice | None = None     # resolved choice, recorded in the header by write_products
 
 
 def xtellcor(std: tio.Spectrum, obj: tio.Spectrum, bmag: float, vmag: float, kernel_choice: KernelChoice,
@@ -209,7 +321,16 @@ def xtellcor(std: tio.Spectrum, obj: tio.Spectrum, bmag: float, vmag: float, ker
     tel_index = [i if np.any(std.orders == o) else None for i, o in enumerate(obj.orders)]
     corspec, nn = correct_spectrum(tellspec, obj.spec, sh, tel_index=tel_index)
     return XtellcorResult(tellspec, vegaspec, corspec, nn, sh, kernel_result, kernels, sl, sl.vshift,
-                          std.airmass - obj.airmass, std, obj)
+                          std.airmass - obj.airmass, std, obj, resolve_choice(kernel_choice, std))
+
+
+def resolve_choice(choice: KernelChoice | None, std: tio.Spectrum) -> KernelChoice | None:
+    """Copy of ``choice`` with the default kernel order filled in (``None`` stays ``None``)."""
+    if choice is None:
+        return None
+    order = default_kernel_order(std.orders) if choice.order is None else int(choice.order)
+    return KernelChoice(tuple(choice.linereg), [tuple(r) for r in choice.normreg], int(choice.degree), order,
+                        float(choice.twf), choice.nflux)
 
 
 def finish(tellspec_file: str | Path, obj: tio.Spectrum, shifts=None, fix_finish_error: bool = False):
@@ -244,6 +365,7 @@ def write_products(outdir: str | Path, name: str, result: XtellcorResult, stdfil
                                 result.kernel.maxdev, result.kernel.rmsdev)
     hdr = tio.tellspec_header(result.tellspec, name, start, stop, grism, result.std.airmass, result.dairmass,
                               result.shifts, hist)
+    record_choices(hdr, result)
     tio.write_image(outdir / f"{name}_tellspec.fits", result.tellspec, hdr)
     tio.write_image(outdir / f"{name}.fits", result.corspec, hdr)
     obj, ohdr = objstruct.read(obj_path_in)
@@ -256,6 +378,16 @@ def write_products(outdir: str | Path, name: str, result: XtellcorResult, stdfil
     out = Path(obj_path_out) if obj_path_out else outdir / Path(obj_path_in).name
     objstruct.write(out, new, ohdr)
     return out
+
+
+def record_choices(hdr: fits.Header, result: XtellcorResult) -> fits.Header:
+    """Add the :data:`CHOICE_KEYWORDS` for ``result`` (kernel choice if known and recordable, xscalelines state)."""
+    kc = result.kernel_choice
+    if kc is not None and kc.nflux is None:
+        kc.to_header(hdr)
+    if result.scalelines is not None and result.std is not None:
+        scalelines_to_header(result.scalelines, result.std.orders, result.kernel.scale, hdr)
+    return hdr
 
 
 def write_finish(obj_path_in, corspec, nnflux, tel: tio.TellSpec, obj_path_out) -> None:
