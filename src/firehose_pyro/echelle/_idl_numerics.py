@@ -25,10 +25,13 @@ This module is pure numpy; it deliberately does not import PypeIt (see
 """
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 from scipy import ndimage
 
 F32 = np.float32
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +258,108 @@ def flegendre(x, m: int, dtype=np.float64) -> np.ndarray:
     for k in range(2, m):
         out[..., k] = ((2.0 * k - 1.0) * x * out[..., k - 1] - (k - 1.0) * out[..., k - 2]) / k
     return out
+
+
+# ---------------------------------------------------------------------------
+# IDL library: c_correlate, gaussfit/curvefit
+# ---------------------------------------------------------------------------
+def c_correlate(x, y, lags) -> np.ndarray:
+    """IDL ``c_correlate(x, y, lag, /double)``."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    n = x.size
+    xd, yd = x - x.mean(), y - y.mean()
+    out = np.empty(len(lags))
+    for k, lag in enumerate(lags):
+        lag = int(lag)
+        if lag >= 0:
+            out[k] = np.sum(xd[: n - lag] * yd[lag:])
+        else:
+            out[k] = np.sum(yd[: n + lag] * xd[-lag:])
+    return out / np.sqrt(np.sum(xd**2) * np.sum(yd**2))
+
+
+def _gauss_funct(x, a):
+    """IDL ``gauss_funct`` (NTERMS=3): model and analytic partial derivatives."""
+    z = (x - a[1]) / a[2]
+    ez = np.exp(-z**2 / 2.0)
+    pder = np.stack([ez, a[0] * ez * z / a[2], a[0] * ez * z**2 / a[2]], axis=1)
+    return a[0] * ez, pder
+
+
+def curvefit_gauss(x, y, a, tol: float = 1e-3, itmax: int = 20) -> np.ndarray:
+    """IDL ``curvefit`` (Bevington Levenberg-Marquardt, unit weights) for a 3-term Gaussian.
+
+    Ported rather than replaced by scipy because CURVEFIT stops on a relative
+    chi^2 change of ``tol``; on broad, noisy cross-correlation peaks the
+    stopping point differs from the converged minimum by up to ~0.3 pixel,
+    which changes the median template shift in f_fitpixarc (verified on
+    golden arc 1030: only this version reproduces the IDL line centroids).
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    a = np.asarray(a, dtype=np.float64).copy()
+    n = a.size
+    nfree = y.size - n
+    flam = 0.001
+    diag = np.diag_indices(n)
+    for _ in range(itmax):
+        yfit, pder = _gauss_funct(x, a)
+        beta = (y - yfit) @ pder
+        alpha = pder.T @ pder
+        chisq1 = np.sum((y - yfit) ** 2) / nfree
+        if chisq1 < np.sum(np.abs(y)) / 1e7 / nfree:
+            break
+        d = np.diag(alpha)
+        if np.any(~np.isfinite(d)) or np.any(d < np.finfo(np.float32).tiny):
+            # IDL evaluates gauss_funct in float32 (float estimates): the curvature underflows to 0
+            # when the start is far from the data, CURVEFIT fails and the input estimates come back.
+            # (Reproduces golden arc 2026, order 31.)
+            return a
+        c = np.sqrt(np.outer(d, d))
+        while True:
+            arr = alpha / c
+            arr[diag] *= 1.0 + flam
+            try:
+                arr = np.linalg.inv(arr)
+            except np.linalg.LinAlgError:
+                return a
+            b = a + (arr / c) @ beta
+            yfit, _ = _gauss_funct(x, b)
+            chisq = np.sum((y - yfit) ** 2) / nfree
+            if np.isfinite(chisq) and chisq <= chisq1:
+                break
+            flam *= 10.0
+            if flam > 1e30:
+                log.warning("curvefit: failed to converge")
+                return a
+        flam /= 10.0
+        a = b
+        if (chisq1 - chisq) / chisq1 <= tol:
+            break
+    return a
+
+
+def gaussfit(x, y, estimates=None) -> np.ndarray:
+    """IDL ``gaussfit(x, y, coeffs, NTERMS=3[, ESTIMATES=])``: returns ``coeffs``.
+
+    Model ``a0*exp(-((x-a1)/a2)^2/2)``, fit with :func:`curvefit_gauss`.
+    Without ``estimates`` the starting values follow ``gaussfit.pro``.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if estimates is None:
+        n = y.size
+        imax, imin = int(np.argmax(y)), int(np.argmin(y))
+        i0 = imax if abs(y[imax]) > abs(y[imin]) else imin
+        i0 = min(max(i0, 1), n - 2)
+        dy = y[i0]
+        dl = dy / np.e
+        i = 0
+        while (i0 + i + 1) < n and (i0 - i) > 0 and abs(y[i0 + i]) > abs(dl) and abs(y[i0 - i]) > abs(dl):
+            i += 1
+        estimates = [dy, x[i0], abs(x[i0] - x[i0 + i]) or 1.0]
+    return curvefit_gauss(x, y, estimates)
 
 
 # ---------------------------------------------------------------------------

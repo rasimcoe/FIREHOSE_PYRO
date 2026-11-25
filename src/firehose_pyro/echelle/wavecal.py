@@ -90,6 +90,8 @@ from firehose_pyro.echelle.arcfit import (
     x_calcfit,
     x_fitrej,
 )
+from firehose_pyro.echelle.ordermask import ordermask
+from firehose_pyro.echelle.traceset import SlitSet, as_slitset
 from firehose_pyro.paths import data_path
 
 log = logging.getLogger(__name__)
@@ -224,59 +226,32 @@ def read_linelist(path: str | Path) -> np.ndarray:
     return np.sort(np.asarray(waves, dtype=np.float64), kind="stable")
 
 
-def read_tset_slits(path: str | Path) -> dict:
+def read_tset_slits(path: str | Path) -> SlitSet:
     """``xmrdfits(ordrfil, 1)``: the idlutils trace set (left/right order edges) of ``Flat/Orders_*.fits``."""
-    t = fits.getdata(path, 1)
-    return {"func": [str(f).strip() for f in t["FUNC"]], "xmin": np.asarray(t["XMIN"], dtype=np.float32),
-            "xmax": np.asarray(t["XMAX"], dtype=np.float32), "coeff": np.asarray(t["COEFF"], dtype=np.float64),
-            "dims": np.asarray(t["DIMS"])}
+    return SlitSet.read(path)
 
 
-def _flegendre(x: np.ndarray, n: int) -> np.ndarray:
-    out = np.empty((x.size, n))
-    out[:, 0] = 1.0
-    if n > 1:
-        out[:, 1] = x
-    for k in range(2, n):
-        out[:, k] = ((2 * k - 1) * x * out[:, k - 1] - (k - 1) * out[:, k - 2]) / k
-    return out
+def _as_slitset(tset) -> SlitSet:
+    if isinstance(tset, dict):     # {func, xmin, xmax, coeff[2, nslit, ncoeff], dims} (IDL structure tags)
+        return SlitSet(np.asarray(tset["coeff"], dtype=np.float64), float(np.float32(tset["xmin"][0])),
+                       float(np.float32(tset["xmax"][0])), str(tset["func"][0]).strip(),
+                       tuple(int(v) for v in np.asarray(tset["dims"])[0]))
+    return as_slitset(tset)
 
 
-def ordermask_from_tset(tset: dict) -> np.ndarray:
-    """Port of ``Flat/fire_ordermask.pro`` (default, no ``FSR``) via xidl ``long_slits2mask``.
+def ordermask_from_tset(tset) -> np.ndarray:
+    """``fire_ordermask(tset_slits)`` (default, no ``FSR``): :func:`firehose_pyro.echelle.ordermask.ordermask`.
 
-    Returns an int32 image (numpy ``[y, x]``) holding the echelle order number
+    Returns an int16 image (numpy ``[y, x]``) holding the echelle order number
     (31..11) on each order and 0 elsewhere; orders 31, 30, 29 are blanked at
-    ``y <= 660, 317, 49``. The trace set is evaluated as in idlutils
-    ``traceset2xy`` (Legendre in float32-normalized y), edges rounded half away
-    from zero.
+    ``y <= 660, 317, 49``. ``tset`` is a :class:`~firehose_pyro.echelle.traceset.SlitSet`,
+    a ``(left, right)`` pair or a dict of the IDL structure tags.
 
     Note: this is *not* the image stored in ``Orders_*.fits`` extension 0, which
     was made with ``/FSR`` trimming; ``fire_arc2`` rebuilds the mask from the
     trace set.
     """
-    nx, ny = (int(v) for v in tset["dims"][0])
-    if any(f != "legendre" for f in tset["func"]):
-        raise NotImplementedError(f"trace function {tset['func']}")
-    xmin, xmax = tset["xmin"][0], tset["xmax"][0]
-    xpos = np.arange(ny, dtype=np.float32) + xmin
-    xmid = np.float32(0.5) * (xmin + xmax)
-    xvec = (np.float32(2.0) * (xpos - xmid) / (xmax - xmin)).astype(np.float32)
-    leg = _flegendre(xvec.astype(np.float64), tset["coeff"].shape[2])
-    left = np.floor(tset["coeff"][0] @ leg.T + 0.5).astype(int)    # (nslit, ny)
-    right = np.floor(tset["coeff"][1] @ leg.T + 0.5).astype(int)
-    mask = np.zeros((ny, nx), dtype=np.int32)
-    cols = np.arange(nx)
-    for islit in range(left.shape[0]):
-        x1 = np.maximum(left[islit], 0)[:, None]
-        x2 = np.minimum(right[islit], nx - 1)[:, None]
-        inside = (cols[None, :] >= x1) & (cols[None, :] <= x2)
-        mask[inside] = islit + 1
-    pos = mask > 0
-    mask[pos] = 32 - mask[pos]
-    y = np.arange(ny)[:, None]
-    keep = (((mask != 31) | (y > 660.0)) & ((mask != 30) | (y > 317.0)) & ((mask != 29) | (y > 49.0)))
-    return mask * keep
+    return ordermask(_as_slitset(tset))
 
 
 @dataclass
@@ -606,7 +581,7 @@ def wavelength_image(piximg: np.ndarray, orderimg: np.ndarray, sol: ArcSolution)
     return arcimg
 
 
-def fire_arc2(arcframe: np.ndarray, piximg: np.ndarray, tset_slits: dict | np.ndarray, orders, lamp: str,
+def fire_arc2(arcframe: np.ndarray, piximg: np.ndarray, tset_slits: SlitSet | np.ndarray, orders, lamp: str,
               slit: float = 0.6, **kwargs) -> tuple[np.ndarray, ArcSolution]:
     """Port of ``Arcs/fire_arc2.pro`` after ``fire_proc``/``fire_makescipix``.
 
