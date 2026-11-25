@@ -31,6 +31,18 @@ IDL behaviour kept on purpose (see the stage report / punch list):
 * ``x_rebin2dspec`` in boxcar mode rebins the unweighted pixels (the fractional
   end-pixel weights computed in ``f_extobjbox`` are not used).
 
+* ``fire_localskysub``'s ``bspline_longslit`` call applies the object mask
+  ``inmask[isub]`` to the wavelength-sorted good pixels (IDL array truncation).
+* the heliocentric velocity: IDL treats the header coordinates of date as J2000
+  and uses the heliocentric JD as the observing time (0.01-0.12 km/s on the Jan
+  2019 frames). This is *fixed* by default (``helio_mode='correct'``);
+  ``helio_mode='idl'`` reproduces IDL's ``HELIO`` to 6 m/s.
+
+Stage isolation note: ``Final`` ext 2 is the post-local-sky image, so running
+from it is not the IDL input. Gaussian-profile orders are insensitive to this
+(golden agreement <0.2%), but the iterative B-spline profile + sky fit of bright
+objects is not (see ``tests/test_golden_extract.py``).
+
 Only one object per order is supported (the IDL code stops for more).
 Interactive plotting (``/CHK``, ``x_splot``, ``xatv``) is not ported; the
 optional ``progress`` callback receives log messages.
@@ -774,4 +786,4 @@ def objstr_for_extraction(idl_obj: np.ndarray, aper=(10.0, 10.0)) -> np.ndarray:
 
 __all__ = ["fire_echextobj", "x_extobjopt", "x_rebin2dspec", "f_extobjbox", "f_extapprof", "x_setaper",
            "helio_velocity", "helio_gamma", "write_final", "write_obj", "read_final", "read_objstr",
-           "objstr_for_extraction", "output_wave", "interpol_linear"]
+           "objstr_for_extraction", "output_wave"]
