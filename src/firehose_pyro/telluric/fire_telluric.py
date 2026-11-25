@@ -28,9 +28,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 
@@ -44,7 +44,7 @@ F32 = np.float32
 
 
 def telluric_filenames(telluric: str) -> tuple[str, str]:
-    """``fire_telluric_filenames``: ``Object/Obj_2030_2031.fits`` -> (``Tel_2030_2031_tellspec.fits``, ``Tel_2030_2031``)."""
+    """``fire_telluric_filenames``: ``Obj_2030_2031.fits`` -> (``Tel_2030_2031_tellspec.fits``, ``Tel_2030_2031``)."""
     base = Path(telluric).name
     out = "Tel" + base[3:]
     stem = out.split(".")[0]

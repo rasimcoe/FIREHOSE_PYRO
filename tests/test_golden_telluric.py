@@ -179,3 +179,31 @@ def test_telluric_model_given_kernel(pair):
     assert np.percentile(r, 95) < 2e-4, np.percentile(r, 95)
     rt = np.abs(tc[ok] / tel.spec[j, 1][ok] - 1)
     assert np.percentile(rt, 95) < 2e-4
+
+
+@needs_bundle
+def test_construct_tellspec_all_orders_given_kernels():
+    """``fire_xtellcor_contellspec`` end to end (all 21 orders) with per-order kernels solved from IDL.
+
+    Also shows that the 2019 user kept xscalelines' defaults: one constant scale reproduces every
+    order (0.804 for HD18407 in all 21 orders; measured p95 <= 2e-4 except order 31 (3e-3, where
+    the fit's linearisation of the Vega continuum term is worst) and order 12 (5e-4)).
+    """
+    pair = "2030_2031"
+    info = CHOICES[pair]["info"]
+    std = tio.readspec_jjb(REDUX / "Object" / f"Obj_{pair}.fits")
+    tel = tio.fire_readspec(REDUX / "Object" / f"Tel_{pair}_tellspec.fits")
+    kernels, scales = [], []
+    for j in range(21):
+        nk = int(1001 * std.disp[j] / std.disp[5] * 1.3) // 2 * 2 + 1
+        s, k, _, _, vega = _free_kernel_fit(std, tel, info, j, nk)
+        kernels.append(k)
+        scales.append(s)
+    assert np.ptp(scales) < 0.005, scales
+    sc = np.full((21, 3000), np.median(scales))
+    ts, _ = xt.construct_tellspec(std, std.orders, info["bmag"], info["vmag"], kernels, sc, None, info["vshift"],
+                                  vega)
+    st = _stats(ts[:, 1], tel.spec[:, 1], tel.spec[:, 2])
+    p95 = st[:, 1]
+    assert np.all(p95[1:] < 1e-3) and p95[0] < 5e-3, p95
+    assert np.median(p95) < 1e-4, p95
