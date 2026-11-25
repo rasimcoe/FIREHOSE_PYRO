@@ -558,7 +558,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                    std: bool = False, box_rad=None, helio_corr: bool = True, helio_kms: float | None = None,
                    helio_mode: str = "correct",
                    ave_fwhm: float | None = None, archive_shift="auto", orders=None,
-                   progress=None) -> ExtractResult:
+                   profile_input=None, progress=None) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -568,6 +568,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     ``ave_fwhm``: override the measured mean profile FWHM (slit fraction)
     that seeds the profile widths. ``orders``: extract only these order indices
     (0 = order 31; for testing; the S/N pre-pass still uses all orders).
+    ``profile_input``: IDL ``PROFILE_INPUT`` (the ``PROF_IMG`` of an interactive
+    ``fire_findobj`` profile fit), passed to ``fire_localskysub``.
     Inputs are not modified.
     """
     say = progress or (lambda msg: log.info(msg))
@@ -664,7 +666,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
             r = ObjRow(objstr, int(ordind[0]))
             pstruct = fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, r, thismask,
                                        slit_l[qq], slit_r[qq], edgmask, objimage, modelivar, outmask, bsp=0.7,
-                                       box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss)
+                                       box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss,
+                                       profile_input=profile_input)
         for iobj in range(nobj):
             sci2 = row_of(iobj, qq)
             say(f"fire_echextobj: extracting order {31 - qq}, object {alpha[iobj]}")
