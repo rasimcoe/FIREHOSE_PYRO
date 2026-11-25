@@ -41,6 +41,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -146,6 +147,31 @@ def call_flexible(fn: Callable, *args, **kwargs):
     return fn(*args, **{k: v for k, v in kwargs.items() if k in sig.parameters})
 
 
+def default_spectrum_viewer(src, **kw):
+    """Default ``spectrum_viewer_hook``: a native Qt :class:`~firehose_pyro.gui.spec_viewer.SpectrumWindow`
+    (imported lazily: matplotlib is only loaded when a spectrum is first shown)."""
+    from firehose_pyro.gui.spec_viewer import open_spectrum
+    return open_spectrum(src, **kw)
+
+
+def tellspec_for(fs: FireStruct, objstrfile: str, reduxdir: str) -> str | None:
+    """The ``Tel_####_####_tellspec.fits`` that ``fire_telluric`` uses for science file ``objstrfile``,
+    if it exists (names as ``fire_telluric_filenames``: all of the frame's telluric exposures
+    combined into ``Obj_<n1>_<n2>``; one exposure -> its own name)."""
+    from pathlib import Path
+    try:
+        rec = next(r for r in fs if Path(r.objstrfile.strip()).name == Path(objstrfile).name)
+        ntell = int(rec.num_tfiles) or len([t for t in str(rec.tfiles).split(";") if t.strip()])
+        tel = [Path(rec.get("tobjstrfile", std=k + 1, donotset=True)).stem for k in range(ntell)]
+    except Exception:          # noqa: BLE001 - best effort, the viewer works without the overlay
+        return None
+    if not tel:
+        return None
+    stem = "Obj_" + "_".join(t.split("_")[-1] for t in tel) if len(tel) > 1 else tel[0]
+    path = os.path.join(_resolve(reduxdir, "Object"), "Tel" + stem[3:] + "_tellspec.fits")
+    return path if os.path.isfile(path) else None
+
+
 def logo_pixmap() -> QPixmap | None:
     """The FIRE logo of the Setup tab (``Doc/fire_logo.bmp``).
 
@@ -185,7 +211,8 @@ class FirehoseWindow(QMainWindow):
         # Phase-6 hooks (native Qt 1D/telluric tools); None = not available yet
         from firehose_pyro.gui.telluric_panels import TelluricInteractive  # panels load matplotlib lazily
         self.telluric_interactive_hook = TelluricInteractive(self, self.bridge)
-        self.spectrum_viewer_hook: Callable | None = None
+        self.spectrum_viewer_hook: Callable | None = default_spectrum_viewer   # gui/spec_viewer.py
+        self.spectrum_windows: list = []
         # interactive apertures (xatv_xy) and slit-edge editing (fire_traceorders /INTER): ds9 + Qt dialogs
         self.findobj_inter_hook: Callable | None = self.findobj_inter
         self.trace_edit_hook: Callable | None = self.edit_edges
@@ -563,6 +590,8 @@ class FirehoseWindow(QMainWindow):
         self.w_telcor_targets.setHeaderHidden(True)
         self.w_telcor_targets.setFixedSize(self._chars(40), 140)
         self.w_telcor_targets.itemDoubleClicked.connect(self.on_telluric_leaf)
+        self.w_telcor_targets.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.w_telcor_targets.customContextMenuRequested.connect(self.on_telluric_menu)
         self._target_panel(r, "Choose targets to calibrate tellurics", self.w_telcor_targets)
         r.addStretch(1)
         col.addLayout(r)
@@ -584,6 +613,8 @@ class FirehoseWindow(QMainWindow):
         r = QHBoxLayout()
         r.addWidget(self._button("Combine to 1D", self.on_go_combine, size=(350, 150)))
         self.w_combine_targets = self._list(50, 8)
+        self.w_combine_targets.setToolTip("Double-click: view the combined spectrum (FSpec/<target>_F.fits)")
+        self.w_combine_targets.itemDoubleClicked.connect(self.on_combine_view)
         self._target_panel(r, "Choose targets to combine :", self.w_combine_targets)
         r.addStretch(1)
         col.addLayout(r)
@@ -1260,8 +1291,74 @@ class FirehoseWindow(QMainWindow):
         fs, kw = self.fs, dict(targets=targs, orders=self.multispec_outbt.isChecked(), redux_dir=self.redux_dir(),
                                viewer=self.spectrum_viewer_hook)
         self.say("Combining telluric corrected spectra..." + str_time())
-        self.run_job("fire_guicombine", lambda token: call_flexible(fn, fs, **kw),
-                     lambda res, el: self.say("Done combining telluric corrected spectra" + str_time(el)))
+        def done(res, el):
+            self.say("Done combining telluric corrected spectra" + str_time(el))
+            self.show_combined(res)
+
+        self.run_job("fire_guicombine", lambda token: call_flexible(fn, fs, **kw), done)
+
+    def show_combined(self, results) -> None:
+        """Open the viewer on each ``fire_guicombine`` result (``TargetResult.outfile``, ``_E`` as error)."""
+        for r in results or []:
+            out = getattr(r, "outfile", None)
+            if out is not None and os.path.isfile(out):
+                self.show_spectrum(str(out))
+
+    def combined_file(self, target: str) -> str:
+        return os.path.join(_resolve(self.redux_dir(), "FSpec"), f"{target.strip()}_F.fits")
+
+    def on_combine_view(self, item) -> None:
+        """Double-click on a Combine-tab target: view ``FSpec/<target>_F.fits`` (new; IDL had no viewer here)."""
+        f = self.combined_file(item.text())
+        if not os.path.isfile(f):
+            self.siren(f"fire_event: {item.text()} has not been combined yet ({f} not found).")
+            return
+        self.show_spectrum(f)
+
+    # ================================================================ spectrum viewer (Phase 6)
+    def show_spectrum(self, src, **kw):
+        """Open a 1D viewer through ``spectrum_viewer_hook`` (the ``x_splot`` windows of the IDL GUI)."""
+        if self.spectrum_viewer_hook is None:
+            self.siren("fire_event: no spectrum viewer available.")
+            return None
+        try:
+            w = self.spectrum_viewer_hook(src, **kw)
+        except Exception as e:     # noqa: BLE001 - report, keep the GUI alive
+            self.siren(f"fire_event: cannot display {src}: {e}")
+            return None
+        if w is not None:
+            self.spectrum_windows = [x for x in self.spectrum_windows if x.isVisible()] + [w]
+        return w
+
+    def objstr_path(self, leaf: str) -> str:
+        """Telluric-tree leaf (``Obj_3050.fits``) -> full path of the record's ``OBJSTRFILE``."""
+        for r in self.fs or []:
+            f = r.objstrfile.strip()
+            if f and f.lower().endswith(leaf.lower()):
+                return _resolve(self.redux_dir(), f)
+        return os.path.join(_resolve(self.redux_dir(), "Object"), leaf)
+
+    def view_objstr(self, leaf: str):
+        """View an extracted ``Obj_####.fits`` (all orders browsable), with its telluric spectrum if found."""
+        path = self.objstr_path(leaf)
+        if not os.path.isfile(path):
+            self.siren(f"fire_event: {path} not found.")
+            return None
+        tel = tellspec_for(self.fs, path, self.redux_dir()) if self.fs is not None else None
+        return self.show_spectrum(path, telluric=tel) if tel else self.show_spectrum(path)
+
+    def on_telluric_menu(self, pos) -> None:
+        item = self.w_telcor_targets.itemAt(pos)
+        if item is None or item.parent() is None:
+            return
+        menu = QMenu(self)
+        a_view = menu.addAction("View spectrum")
+        a_cor = menu.addAction("Correct Tellurics")
+        act = menu.exec(self.w_telcor_targets.viewport().mapToGlobal(pos))
+        if act is a_view:
+            self.view_objstr(item.text(0))
+        elif act is a_cor:
+            self.on_telluric_leaf(item)
 
     # ================================================================ quicklook tab
     def on_ql_file_pick(self) -> None:
@@ -1271,8 +1368,14 @@ class FirehoseWindow(QMainWindow):
             self.say("Quicklook target is " + files[0])
 
     def on_go_ql(self) -> None:
-        self.siren("fire_event: Quick look not yet implemented!")
         f = self.qlfile.text().strip()
+        if f and os.path.isfile(f):
+            from firehose_pyro.gui.spec_data import looks_like_spectrum
+            if looks_like_spectrum(f):           # a 1D product (FSpec, Obj, Tel, 1-D FITS): plot it
+                self.say("Quicklook: plotting " + f)
+                self.show_spectrum(f)
+                return
+        self.siren("fire_event: Quick look not yet implemented!")
         if f and os.path.isfile(f) and not isinstance(self.display, NullDisplay):
             self.display.show_file(f, title=os.path.basename(f))
 

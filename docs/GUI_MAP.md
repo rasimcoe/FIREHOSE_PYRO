@@ -23,6 +23,8 @@ Package layout:
 | `gui/aperture_tool.py` | `ApertureDialog` + helpers: interactive object apertures (`xatv_xy` for `fire_findobj /INTER`, `PROF_TABINPUT`) |
 | `gui/edge_editor.py` | `EdgeEditDialog` + helpers: slit-edge seed editing (`fire_traceorders /INTER`) |
 | `gui/help_text.py` | `fire_help` and preference help texts, verbatim |
+| `gui/spec_viewer.py` | 1D spectrum viewer (`x_splot`/`x_specplot`/`f_splot`): `SpectrumViewer` widget, `SpectrumWindow`, `open_spectrum`, `firehose-view` CLI |
+| `gui/spec_data.py` | Qt-free loaders (FSpec, Obj, Tel, any 1-D FITS, arrays) and viewer numerics (smooth, decimate, stats) |
 
 No Qt import exists outside `gui/` (CLAUDE.md rule 2).
 
@@ -161,6 +163,7 @@ the IDL fields on top.
 | Correct Tellurics (`go_sensfunc`, 350×100) | `QPushButton` 350×100 | `on_go_sensfunc` → lazy `firehose_pyro.telluric.fire_telluric` (or `run_telluric`) | wired |
 | Choose targets to calibrate tellurics `WIDGET_TREE(ysize=140)` | `QTreeWidget` (height 140): object folders, `Obj_NNNN.fits` leaves | `populate_telluric_tree` / `extracted_tree` | wired |
 | double-click on a leaf (`telluric_leaf`, `ev.clicks EQ 2`) | `itemDoubleClicked` | `on_telluric_leaf` → `on_go_sensfunc` | wired (IDL passed undefined `clobber`/`quick`/`rawpath` here; the checkbox values are used) |
+| right-click on a leaf (new) | context menu "View spectrum" / "Correct Tellurics" | `on_telluric_menu` → `view_objstr` (the `Obj_####.fits`, all orders, with its `Tel_*_tellspec.fits` overlaid when `tellspec_for` finds it) | wired |
 | Reset Telluric Correction (`xtell_clobber`) / Quick (`xtell_quick`) | `QCheckBox` (IDL tooltips) | `clobber=` / `quick=` | wired |
 | Rebuild Telluric File Tree (`rebuild_telluric_tree`) | `QPushButton` | `on_rebuild_telluric_tree` | wired |
 | xtellcor interactive panels | `telluric_interactive_hook` = `gui.telluric_panels.TelluricInteractive(self, self.bridge)` passed as `interactive=` | panels open on the GUI thread via `GuiBridge` while `fire_telluric` waits on the worker | wired (Phase 6) |
@@ -189,7 +192,8 @@ The kernel choices and the xscalelines state are recorded in the tellspec header
 | Combine to 1D (`go_combine`, 350×150) | `QPushButton` 350×150 | `on_go_combine` → lazy `firehose_pyro.combine.fire_guicombine` (or `combine_targets`) | stub until Phase 4 lands |
 | Choose targets to combine : `WIDGET_LIST(/multiple, 50×8)` | `QListWidget` | filled by `populate_telluric_tree` | wired |
 | Write out individual orders (`multispec_out`) | `QCheckBox` | `orders=` | wired |
-| spectrum display | `spectrum_viewer_hook` passed as `viewer=` | stub (Phase 6) |
+| spectrum display (new; IDL `fire_guicombine` showed none) | after the job, each result's `FSpec/<target>_F.fits` opens in the viewer (`show_combined`, through `spectrum_viewer_hook`) | wired |
+| double-click on a target (new) | `on_combine_view`: view `FSpec/<target>_F.fits` | wired |
 
 Expected Phase-4 call: `fire_guicombine(fs, targs=, orders=, reduxdir=, viewer=)`.
 
@@ -198,7 +202,7 @@ Expected Phase-4 call: `fire_guicombine(fs, targs=, orders=, reduxdir=, viewer=)
 | IDL | Qt | Handler | Status |
 |---|---|---|---|
 | Quicklook Target (40) + Browse (`ql_file_pick`) | `QLineEdit` + `QFileDialog` | `on_ql_file_pick` | wired |
-| Quicklook (`go_ql`) | `QPushButton` | `on_go_ql`: siren "Quick look not yet implemented!" (as IDL); with ds9 the raw frame is also shown | wired (IDL-equivalent) |
+| Quicklook (`go_ql`) | `QPushButton` | `on_go_ql`: a 1D product (`spec_data.looks_like_spectrum`: 1-D image, Spextool cube, wave/flux table, objstruct) opens in the spectrum viewer; anything else: siren "Quick look not yet implemented!" (as IDL), and with ds9 the raw frame is also shown | wired |
 
 ## Structure editor (`fire_editstrct`)
 
@@ -208,6 +212,36 @@ Expected Phase-4 call: `fire_guicombine(fs, targs=, orders=, reduxdir=, viewer=)
 | toolbar: Change ObjID / Change Type / Change Name / Change Telluric / Change Arc / Done | same buttons, same order (+ Cancel) | `change_objid`, `change_type` (`x_guilist` LD/FLAT/SCIENCE/ARC/TELL/Unknown/SKY), `change_name` (adopts an existing `obj_id`), `change_telluric` (`TFILES` + `TARCS`), `change_arc` (`ARCFILE`/`ARCS`, TELL → users' `TARCS`) | wired |
 | `WIDGET_LIST(/MULTIPLE, xsize=120, ysize<=30)` with columns Index Filename Object Type Exp. Slit Obj.ID Telluric.Frames Arc | `QTableView` on `FireStructModel`, same columns; "Show all fields" shows every FireStruct field; cells editable in place | `FireStructModel.setData` → `FireRecord.set` | wired |
 | on exit: `update_firestrct_flat_arc_info`, `update_firestrct_tell_info`, `mwrfits` to `fitsname` | Done | `finish_edits` | wired |
+
+## Spectrum viewer (`x_splot`, `x_specplot`, `f_splot`)
+
+IDL FIREHOSE opened xidl `x_splot` (`Flux/fire_telluric`, `fire_stdcombine`, `fire_echcombspec`,
+`fire_1dspec /CHK`, `fire_long_combspec`, `Extract/fire_skymodel`, `fire_skyshift`, `f_extechopt`,
+`fire_echextobj`) and its own copy `Utils/f_splot.pro`; `x_specpan`/`x_speczoom`/`xgetx_plt` are
+also used by `Flux/fire_echfittell.pro`. The port is `gui/spec_viewer.py`:
+
+| IDL | Qt / Python |
+|---|---|
+| `x_splot, x, y, YTWO=, /BLOCK, TITLE=` | `open_spectrum(src, second=, block=, title=)`; `src` = path, `SpecData`, or arrays `(wave, flux[, err])` |
+| draw window | `SpectrumViewer` (embeddable `QWidget`): `FigureCanvasQTAgg`, control row (order, All orders, flux column, overlays, line, z, ?), cursor readout, message line |
+| `state.xymnx` / `svxymnx` | `SpectrumViewer.xymnx` / `svxymnx` |
+| keys `l r b t Z T/N z i o [ ] { } w W h H M space S U s u L * & P q` | same keys (see `HELP_TEXT`, shown with H or ?) |
+| LMB / MMB / RMB = left / top / right (`f_splot`) | same; wheel zooms about the cursor (new) |
+| (no orders in x_splot) | `.`/`,` or PageDown/PageUp next/previous order, `A` all-orders overview, `e k x 2` overlays (error, sky, telluric, 2nd), `f` objstruct flux column, `y` rescale y, `m` line markers |
+| `x_helpwidg, state.help` | non-modal help dialog |
+| `P` → `idl.ps` | `P` → file dialog (PNG/PDF/SVG/EPS) |
+| `firehose-view <file>` (new) | `python -m firehose_pyro.gui.spec_viewer`; `--err --second --telluric --order --order-number --column --overview --screenshot` |
+
+Main-window hook: `FirehoseWindow.spectrum_viewer_hook` (default `default_spectrum_viewer` →
+`open_spectrum`; set to `None` to disable, or to any `callable(src, **kw)`), used by
+`show_spectrum` (Combine results and double-click, Quicklook, telluric-tree "View spectrum").
+
+Viewer deviations from IDL: the y autoscale (initial view, `[`/`]`, `y`) uses the 0.5–99.5
+percentiles of the visible flux, ignoring pixels whose error is > 5× the median (IDL: min/max,
+which order-edge spikes dominate); the initial x range is the span of non-zero flux; pixels with
+flux 0 (or 1e-30) and no error are drawn as gaps; histogram drawing is the default (`h` toggles);
+not ported: EW/AODM/Gaussian tools and the template overplots of `x_specplot`, the `a`/`d`
+point editing of `f_splot` (fit-point editing belongs to the telluric panels).
 
 ## Image display (ds9 via XPA)
 
@@ -302,8 +336,10 @@ Behaviour (IDL quirks fixed rather than copied):
 * The Verbosity combo boxes of the preferences set logger levels. In IDL they had no event
   case, so they did nothing.
 * Relative structure file names resolve against the Redux Directory (IDL: the process cwd).
-* Quicklook also shows the frame in ds9 when a display is available. Like IDL, it still
-  reports "not yet implemented".
+* Quicklook plots a 1D product in the spectrum viewer. For anything else it also shows the
+  frame in ds9 when a display is available and, like IDL, reports "not yet implemented".
+* New spectrum-viewer entry points: Combine results open automatically, double-click on a
+  Combine target, right-click "View spectrum" on a telluric-tree leaf.
 
 Display and interactive tools:
 
