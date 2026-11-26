@@ -15,3 +15,7 @@ Modules (IDL sources in ``Spextool/pro`` and ``Flux`` of the legacy repo):
 Every interactive choice of the IDL widgets is an explicit argument (IDL default) or an
 optional callback, so the Phase 6 Qt panels can drive these functions; nothing here imports Qt.
 """
+
+from firehose_pyro.telluric.fire_telluric import fire_telluric
+
+__all__ = ["fire_telluric"]

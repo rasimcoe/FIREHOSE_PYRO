@@ -570,3 +570,10 @@ def test_app_parser_and_logo():
     assert a.idl2019 and a.display == "none" and a.struct == "x.fits"
     pix = MW.logo_pixmap()
     assert pix is not None and pix.width() == 104
+
+
+def test_phase_hooks_resolve_real_packages():
+    """The GUI's Telluric/Combine Go buttons must find the real entry points (not just fakes)."""
+    from firehose_pyro.gui.main_window import phase_hook
+    assert phase_hook("telluric", ("fire_telluric", "run_telluric")) is not None
+    assert phase_hook("combine", ("fire_guicombine", "combine_targets")) is not None
