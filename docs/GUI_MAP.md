@@ -227,7 +227,7 @@ also used by `Flux/fire_echfittell.pro`. The port is `gui/spec_viewer.py`:
 | `state.xymnx` / `svxymnx` | `SpectrumViewer.xymnx` / `svxymnx` |
 | keys `l r b t Z T/N z i o [ ] { } w W h H M space S U s u L * & P q` | same keys (see `HELP_TEXT`, shown with H or ?) |
 | LMB / MMB / RMB = left / top / right (`f_splot`) | same; wheel zooms about the cursor (new) |
-| (no orders in x_splot) | `.`/`,` or PageDown/PageUp next/previous order, `A` all-orders overview, `e k x 2` overlays (error, sky, telluric, 2nd), `f` objstruct flux column, `y` rescale y, `m` line markers |
+| (no orders in x_splot) | `.`/`,` or PageDown/PageUp next/previous order, `A` all-orders overview, `e k x 2` overlays (error, sky, telluric, 2nd), `F` objstruct flux column, `y` rescale y, `v` line markers, `m`/`c`/`f` mark Mg II / C IV / Fe II absorption systems at the cursor (`d`/`D` delete nearest / all) |
 | `x_helpwidg, state.help` | non-modal help dialog |
 | `P` → `idl.ps` | `P` → file dialog (PNG/PDF/SVG/EPS) |
 | `firehose-view <file>` (new) | `python -m firehose_pyro.gui.spec_viewer`; `--err --second --telluric --order --order-number --column --overview --screenshot` |

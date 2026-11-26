@@ -39,6 +39,16 @@ LINES: list[tuple[str, float]] = [
     ("H2 1-0 S(1)", 21218.3), ("Brg", 21661.2),
 ]
 
+#: Absorption-line systems marked at the cursor (viewer keys m / c / f). Vacuum rest wavelengths
+#: (Morton 2003). ``anchor`` is the line assumed to sit under the cursor.
+ABS_SYSTEMS: dict[str, dict] = {
+    "MgII": {"anchor": 2796.354, "lines": [("MgII 2796", 2796.354), ("MgII 2803", 2803.531)]},
+    "CIV": {"anchor": 1548.204, "lines": [("CIV 1548", 1548.204), ("CIV 1550", 1550.781)]},
+    "FeII": {"anchor": 2382.765, "lines": [("FeII 2344", 2344.214), ("FeII 2374", 2374.461),
+                                           ("FeII 2382", 2382.765), ("FeII 2586", 2586.650),
+                                           ("FeII 2600", 2600.173)]},
+}
+
 OBJ_COLUMNS = {   # flux column -> (wave column, error column, error is variance)
     "FLUX": ("WAVE", "SIG", False),
     "FX": ("WAVE", "VAR", True),

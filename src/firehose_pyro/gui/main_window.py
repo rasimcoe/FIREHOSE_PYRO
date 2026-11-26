@@ -213,6 +213,7 @@ class FirehoseWindow(QMainWindow):
         self.telluric_interactive_hook = TelluricInteractive(self, self.bridge)
         self.spectrum_viewer_hook: Callable | None = default_spectrum_viewer   # gui/spec_viewer.py
         self.spectrum_windows: list = []
+        self.pick_spectrum_file: Callable[[str], str] | None = None   # tests replace the file dialog
         # interactive apertures (xatv_xy) and slit-edge editing (fire_traceorders /INTER): ds9 + Qt dialogs
         self.findobj_inter_hook: Callable | None = self.findobj_inter
         self.trace_edit_hook: Callable | None = self.edit_edges
@@ -621,6 +622,9 @@ class FirehoseWindow(QMainWindow):
         self.multispec_outbt = QCheckBox("Write out individual orders")
         self.multispec_outbt.setToolTip("Save separate fits files for the individual combined spectral orders")
         col.addWidget(self.multispec_outbt, 0, Qt.AlignmentFlag.AlignLeft)
+        b = self._button("View Spectrum", self.on_combine_view_selected)
+        b.setToolTip("View the combined spectra of the selected targets (none selected: choose a file)")
+        col.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
         col.addStretch(1)
 
     def _tab_quicklook(self) -> None:
@@ -632,7 +636,13 @@ class FirehoseWindow(QMainWindow):
         r.addWidget(self._button("Browse", self.on_ql_file_pick))
         r.addStretch(1)
         col.addLayout(r)
-        col.addWidget(self._button("Quicklook", self.on_go_ql), 0, Qt.AlignmentFlag.AlignLeft)
+        r = QHBoxLayout()
+        r.addWidget(self._button("Quicklook", self.on_go_ql))
+        b = self._button("View Spectrum", self.on_view_spectrum_file)
+        b.setToolTip("Choose a 1D product (FSpec/*_F.fits, Object/Obj_*.fits, ...) and plot it")
+        r.addWidget(b)
+        r.addStretch(1)
+        col.addLayout(r)
         col.addStretch(1)
 
     def _build_statusbar(self) -> None:
@@ -1314,6 +1324,31 @@ class FirehoseWindow(QMainWindow):
             self.siren(f"fire_event: {item.text()} has not been combined yet ({f} not found).")
             return
         self.show_spectrum(f)
+
+    def on_combine_view_selected(self) -> None:
+        """Combine-tab "View Spectrum": the selected targets' ``FSpec/<target>_F.fits``, else a file dialog."""
+        targs = self._selected(self.w_combine_targets)
+        if not targs:
+            self.on_view_spectrum_file(start=_resolve(self.redux_dir(), "FSpec"))
+            return
+        for t in targs:
+            f = self.combined_file(t)
+            if os.path.isfile(f):
+                self.show_spectrum(f)
+            else:
+                self.siren(f"fire_event: {t} has not been combined yet ({f} not found).")
+
+    def on_view_spectrum_file(self, _checked=False, start: str | None = None) -> None:
+        """"View Spectrum": pick any 1D product and open it in the viewer (new; IDL had none)."""
+        if start is None:
+            fsp = _resolve(self.redux_dir(), "FSpec")
+            start = fsp if os.path.isdir(fsp) else self.redux_dir()
+        if self.pick_spectrum_file is not None:
+            f = self.pick_spectrum_file(start)
+        else:
+            f = QFileDialog.getOpenFileName(self, "View spectrum", start, "FITS (*.fits *.fits.gz);;All files (*)")[0]
+        if f:
+            self.show_spectrum(f)
 
     # ================================================================ spectrum viewer (Phase 6)
     def show_spectrum(self, src, **kw):

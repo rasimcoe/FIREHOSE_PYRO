@@ -80,7 +80,7 @@ Orders and overlays
   k           sky spectrum on/off  (objstruct SKY, right axis)
   x           telluric spectrum on/off (right axis)
   2           second spectrum on/off
-  f           cycle the objstruct flux column (FLUX -> FX -> BOX_FX)
+  F           cycle the objstruct flux column (FLUX -> FX -> BOX_FX)
 
 Smoothing
   S / U       boxcar-smooth the spectrum (width 3, 5, 7, ...) / unsmooth
@@ -94,8 +94,15 @@ Measuring
   n           S/N at the cursor (median flux / median error over 51 pixels)
   L           set z so the selected line falls at the cursor
   *  /  &     set z with Mg II 2799.4 / [O III] 5008.24 at the cursor (x_specplot)
-  m           line markers at z on/off
+  v           emission-line markers at z on/off
   h           histogram (steps) / line drawing
+
+Absorption systems (vacuum wavelengths; several systems can be marked at once)
+  m           Mg II 2796/2803 doublet, with 2796 at the cursor
+  c           C IV 1548/1550 doublet, with 1548 at the cursor
+  f           Fe II 2344/2374/2382/2586/2600, with 2382 at the cursor
+  d           delete the marked system nearest the cursor
+  D           delete all marked systems
 
 Other
   P           save the plot (PNG/PDF/...)
@@ -103,8 +110,11 @@ Other
   q           close the window (top-level viewer only)
 
 Not ported from x_specplot: the EW, AODM and Gaussian tools (E, N, G), the DLA/LLS/QSO/galaxy
-template overplots (D, B, R, Q, I, g) and the per-ion doublet guesses (A, C, M, V, O, K).
+template overplots (D, B, R, Q, I, g) and the other per-ion doublet guesses (A, V, O, K).
+Changed: m (was line markers, now v) marks Mg II; f (was flux column, now F) marks Fe II.
 """
+
+SYSTEM_COLORS = ("#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#e377c2", "#17becf", "#bcbd22", "#8c564b")
 
 COLORS = {"main": "k", "other": "#7a8db3", "err": "#d62728", "second": "#1f77b4", "sky": "#2ca02c",
           "tel": "#9467bd", "cross": "#888888", "mark": "#ff7f0e", "line": "#8c564b"}
@@ -166,6 +176,7 @@ class SpectrumViewer(QWidget):
         self.nsmooth2 = 0
         self.z: float | None = None
         self.show_lines = True
+        self.systems: list[tuple[str, float]] = []               # marked absorption systems (ion, z)
         self.line = ("Ha", dict(SD.LINES)["Ha"])
         self.cursor: tuple[float, float] | None = None
         self.pending: tuple[str, float, float] | None = None     # ('z'|'M', x, y) awaiting 2nd press
@@ -624,9 +635,20 @@ class SpectrumViewer(QWidget):
         for a in self._line_artists:
             a.remove()
         self._line_artists = []
+        tr = self.ax.get_xaxis_transform()
+        for k, (ion, z) in enumerate(self.systems):
+            col = SYSTEM_COLORS[k % len(SYSTEM_COLORS)]
+            for j, (name, rest) in enumerate(SD.ABS_SYSTEMS[ion]["lines"]):
+                w = rest * (1.0 + z)
+                if x0 <= w <= x1:
+                    lab = f"{name} z={z:.4f}" if j == 0 else name.split()[-1]
+                    self._line_artists.append(self.ax.axvline(w, color=col, lw=1.0, ls="--", zorder=1))
+                    self._line_artists.append(self.ax.text(w, 0.02, lab, transform=tr, rotation=90, fontsize=8,
+                                                           va="bottom", ha="right", color=col,
+                                                           bbox={"fc": "white", "ec": "none", "alpha": 0.7,
+                                                                 "pad": 1}))
         if self.z is None or not self.show_lines:
             return
-        tr = self.ax.get_xaxis_transform()
         for name, rest in SD.LINES:
             if name in ("MgII 2796", "MgII 2803"):
                 continue
@@ -797,7 +819,10 @@ class SpectrumViewer(QWidget):
             "k": lambda: self.set_overlay("sky", not self.overlays["sky"]),
             "x": lambda: self.set_overlay("tel", not self.overlays["tel"]),
             "2": lambda: self.set_overlay("second", not self.overlays["second"]),
-            "f": self._cycle_column,
+            "F": self._cycle_column,
+            "m": lambda: self.mark_system("MgII", x), "c": lambda: self.mark_system("CIV", x),
+            "f": lambda: self.mark_system("FeII", x),
+            "d": lambda: self.delete_system(x), "D": self.clear_systems,
             "S": lambda: self.smooth(), "U": lambda: self.smooth(reset=True),
             "s": lambda: self.smooth(second=True), "u": lambda: self.smooth(second=True, reset=True),
             "h": self._toggle_hist, "H": self.show_help, "?": self.show_help,
@@ -805,7 +830,7 @@ class SpectrumViewer(QWidget):
             "n": lambda: self.snr_at(x),
             "L": lambda: self._set_z_line(x, self.line[1]),
             "*": lambda: self._set_z_line(x, 2799.4), "&": lambda: self._set_z_line(x, 5008.24),
-            "m": self._toggle_lines,
+            "v": self._toggle_lines,
             "P": self._save_key, "q": self.closeRequested.emit,
         }
         if ch in simple:
@@ -846,6 +871,32 @@ class SpectrumViewer(QWidget):
             return
         cols = list(self.data.columns)
         self.set_column(cols[(cols.index(self.data.column) + 1) % len(cols)])
+
+    def mark_system(self, ion: str, x: float) -> float:
+        """m / c / f: mark absorption system ``ion`` with its anchor line at wavelength ``x``; returns z."""
+        sysdef = SD.ABS_SYSTEMS[ion]
+        z = x / sysdef["anchor"] - 1.0
+        self.systems.append((ion, z))
+        where = ", ".join(f"{name.split()[-1]} → {rest * (1 + z):.2f}" for name, rest in sysdef["lines"])
+        self.say(f"{ion} at z = {z:.5f}  ({where} Å)")
+        self.redraw()
+        return z
+
+    def delete_system(self, x: float) -> None:
+        """d: remove the marked system with a line nearest to wavelength ``x``."""
+        if not self.systems:
+            self.say("No absorption systems marked")
+            return
+        dist = [min(abs(rest * (1 + z) - x) for _, rest in SD.ABS_SYSTEMS[ion]["lines"]) for ion, z in self.systems]
+        ion, z = self.systems.pop(int(np.argmin(dist)))
+        self.say(f"Removed {ion} at z = {z:.5f}")
+        self.redraw()
+
+    def clear_systems(self) -> None:
+        """D: remove all marked absorption systems."""
+        self.systems = []
+        self.say("Removed all absorption systems")
+        self.redraw()
 
     def _set_z_line(self, x: float, rest: float) -> None:
         self.set_z(SD.redshift_from(x, rest))

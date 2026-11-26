@@ -405,7 +405,7 @@ def test_golden_objstruct_orders(app):
     v.draw_now()
     assert v.overview and v.xymnx[0] < starts[0] and v.xymnx[2] > starts[-1]
     v.key("A")
-    v.key("f")                                          # FLUX -> FX
+    v.key("F")                                          # FLUX -> FX
     assert v.data.column == "FX" and "FX" in v.ax.get_ylabel()
     assert v.k_over["sky"].isEnabled()
     v.key("k")
@@ -511,3 +511,48 @@ def test_golden_main_window_view_objstr(mwin):
     w = mwin.view_objstr("Obj_3050.fits")
     assert w is not None and w.viewer.data.norders == 21
     assert w.viewer.telluric is not None and w.viewer.telluric.path == tel
+
+
+def test_absorption_system_keys(viewer):
+    from firehose_pyro.gui import spec_data as SD
+    v = viewer
+    x = 10100.0
+    v.set_cursor(x, 1.0, blit=False)
+    v.key("m")                                           # Mg II 2796 at the cursor
+    ion, z = v.systems[-1]
+    assert ion == "MgII" and abs(z - (x / 2796.354 - 1)) < 1e-12
+    assert "MgII at z" in v.message and "2803" in v.message
+    v.key("c")
+    v.key("f")
+    assert [s[0] for s in v.systems] == ["MgII", "CIV", "FeII"]
+    assert abs(v.systems[1][1] - (x / 1548.204 - 1)) < 1e-12
+    assert abs(v.systems[2][1] - (x / 2382.765 - 1)) < 1e-12
+    # the Mg II 2803 marker is drawn where expected
+    w2803 = 2803.531 * (1 + z)
+    v.set_limits(xmin=x - 50, xmax=x + 100)
+    xs = [a.get_xdata()[0] for a in v._line_artists if hasattr(a, "get_xdata")]
+    assert any(abs(t - w2803) < 1e-6 for t in xs)
+    v.set_cursor(x, 1.0, blit=False)
+    v.key("d")                                           # all three sit at x: removes one
+    assert len(v.systems) == 2
+    v.key("D")
+    assert v.systems == []
+    assert set(SD.ABS_SYSTEMS) == {"MgII", "CIV", "FeII"}
+
+
+def test_view_spectrum_buttons(mwin, tmp_path):
+    (tmp_path / "FSpec").mkdir()
+    f = tmp_path / "FSpec" / "QSO_F.fits"
+    _write_fspec(f)
+    seen = []
+    mwin.pick_spectrum_file = lambda start: (seen.append(start), str(f))[1]
+    mwin.on_view_spectrum_file()                         # Quicklook "View Spectrum"
+    assert seen[-1].rstrip("/").endswith("FSpec") and len(mwin.spectrum_windows) == 1
+    mwin.on_combine_view_selected()                      # nothing selected: file dialog in FSpec
+    assert len(mwin.spectrum_windows) == 2
+    mwin.w_combine_targets.addItems(["QSO", "GAL"])
+    for i in range(2):
+        mwin.w_combine_targets.item(i).setSelected(True)
+    mwin.on_combine_view_selected()
+    assert len(mwin.spectrum_windows) == 3
+    assert "GAL has not been combined yet" in mwin.console.toPlainText()
