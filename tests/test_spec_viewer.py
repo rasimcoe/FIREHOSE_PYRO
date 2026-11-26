@@ -184,9 +184,9 @@ def test_zoom_box_and_stats(viewer):
     v.key("z")
     assert v.xymnx == [10150.0, 0.5, 10250.0, 2.5] and v.pending is None
     v.set_cursor(10010.0, 1)
-    v.key("M")
+    v.key("a")
     v.set_cursor(10100.0, 1)
-    v.key("M")
+    v.key("a")
     st = v.last_stats
     assert st["median"] == pytest.approx(1.0) and st["sigma"] == pytest.approx(0.0, abs=1e-9)
     assert st["n"] == 361 and "median" in v.message
@@ -405,7 +405,7 @@ def test_golden_objstruct_orders(app):
     v.draw_now()
     assert v.overview and v.xymnx[0] < starts[0] and v.xymnx[2] > starts[-1]
     v.key("A")
-    v.key("F")                                          # FLUX -> FX
+    v.key("f")                                          # FLUX -> FX
     assert v.data.column == "FX" and "FX" in v.ax.get_ylabel()
     assert v.k_over["sky"].isEnabled()
     v.key("k")
@@ -518,12 +518,12 @@ def test_absorption_system_keys(viewer):
     v = viewer
     x = 10100.0
     v.set_cursor(x, 1.0, blit=False)
-    v.key("m")                                           # Mg II 2796 at the cursor
+    v.key("M")                                           # Mg II 2796 at the cursor
     ion, z = v.systems[-1]
     assert ion == "MgII" and abs(z - (x / 2796.354 - 1)) < 1e-12
     assert "MgII at z" in v.message and "2803" in v.message
-    v.key("c")
-    v.key("f")
+    v.key("C")
+    v.key("F")
     assert [s[0] for s in v.systems] == ["MgII", "CIV", "FeII"]
     assert abs(v.systems[1][1] - (x / 1548.204 - 1)) < 1e-12
     assert abs(v.systems[2][1] - (x / 2382.765 - 1)) < 1e-12
@@ -570,3 +570,20 @@ def test_auto_y_bottom_never_above_zero(viewer):
     v.set_cursor(10300.0, 0.5, blit=False)
     v.key("b")                                           # explicit: allowed above zero
     assert v.xymnx[1] == 0.5
+
+
+def test_systems_cleared_by_pan_kept_by_zoom(viewer):
+    v = viewer
+    v.set_cursor(10100.0, 1.0, blit=False)
+    v.key("M")
+    v.key("i")                                           # zoom: kept
+    v.key("t")                                           # limit change: kept
+    assert len(v.systems) == 1
+    v.key("]")                                           # pan: cleared
+    assert v.systems == []
+    v.key("C")
+    v.step_order(1)                                      # order change: cleared
+    assert v.systems == []
+    v.key("F")
+    v.key("w")                                           # reset: cleared
+    assert v.systems == []

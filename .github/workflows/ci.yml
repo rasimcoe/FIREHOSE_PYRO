@@ -1,9 +1,9 @@
 name: CI
 
+# Manual only (Actions > CI > Run workflow): automatic runs on every push used up the
+# owner's GitHub Actions minutes (macOS runners bill 10x on private repos).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:

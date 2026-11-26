@@ -80,7 +80,7 @@ Orders and overlays
   k           sky spectrum on/off  (objstruct SKY, right axis)
   x           telluric spectrum on/off (right axis)
   2           second spectrum on/off
-  F           cycle the objstruct flux column (FLUX -> FX -> BOX_FX)
+  f           cycle the objstruct flux column (FLUX -> FX -> BOX_FX)
 
 Smoothing
   S / U       boxcar-smooth the spectrum (width 3, 5, 7, ...) / unsmooth
@@ -90,17 +90,18 @@ Measuring
   move        readout: wavelength, flux, nearest pixel (index, value, error), redshift of
               the selected line at the cursor and, with z set, rest wavelength and velocity
   space       print the cursor values to the message line
-  M  M        stats between two cursor positions (4-sigma clipped mean/median/sigma)
+  a  a        stats between two cursor positions (4-sigma clipped mean/median/sigma)
   n           S/N at the cursor (median flux / median error over 51 pixels)
   L           set z so the selected line falls at the cursor
   *  /  &     set z with Mg II 2799.4 / [O III] 5008.24 at the cursor (x_specplot)
-  v           emission-line markers at z on/off
+  m           emission-line markers at z on/off
   h           histogram (steps) / line drawing
 
-Absorption systems (vacuum wavelengths; several systems can be marked at once)
-  m           Mg II 2796/2803 doublet, with 2796 at the cursor
-  c           C IV 1548/1550 doublet, with 1548 at the cursor
-  f           Fe II 2344/2374/2382/2586/2600, with 2382 at the cursor
+Absorption systems (vacuum wavelengths; several can be marked at once; cleared by pans,
+order changes and w, but kept through zooms and limit changes)
+  M           Mg II 2796/2803 doublet, with 2796 at the cursor
+  C           C IV 1548/1550 doublet, with 1548 at the cursor
+  F           Fe II 2344/2374/2382/2586/2600, with 2382 at the cursor
   d           delete the marked system nearest the cursor
   D           delete all marked systems
 
@@ -111,7 +112,7 @@ Other
 
 Not ported from x_specplot: the EW, AODM and Gaussian tools (E, N, G), the DLA/LLS/QSO/galaxy
 template overplots (D, B, R, Q, I, g) and the other per-ion doublet guesses (A, V, O, K).
-Changed: m (was line markers, now v) marks Mg II; f (was flux column, now F) marks Fe II.
+Changed: stats is a a (x_splot M M), since M now marks Mg II.
 """
 
 SYSTEM_COLORS = ("#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#e377c2", "#17becf", "#bcbd22", "#8c564b")
@@ -179,7 +180,7 @@ class SpectrumViewer(QWidget):
         self.systems: list[tuple[str, float]] = []               # marked absorption systems (ion, z)
         self.line = ("Ha", dict(SD.LINES)["Ha"])
         self.cursor: tuple[float, float] | None = None
-        self.pending: tuple[str, float, float] | None = None     # ('z'|'M', x, y) awaiting 2nd press
+        self.pending: tuple[str, float, float] | None = None     # ('z'|'a', x, y) awaiting 2nd press
         self.readout = ""
         self.message = ""
         self.last_stats: dict | None = None
@@ -400,6 +401,7 @@ class SpectrumViewer(QWidget):
             return
         i = int(np.clip(i, 0, self.data.norders - 1))
         self.iorder = i
+        self.systems = []                # trial identifications are not persistent
         self.c_order.blockSignals(True)
         self.c_order.setCurrentIndex(i)
         self.c_order.blockSignals(False)
@@ -418,6 +420,7 @@ class SpectrumViewer(QWidget):
     def set_overview(self, on: bool) -> None:
         on = bool(on) and self.data is not None and self.data.norders > 1
         self.overview = on
+        self.systems = []
         self.k_all.blockSignals(True)
         self.k_all.setChecked(on)
         self.k_all.blockSignals(False)
@@ -502,6 +505,7 @@ class SpectrumViewer(QWidget):
 
     def pan(self, left: bool = False, noy: bool = False) -> None:
         """Port of xidl ``x_specpan`` / ``xsplot_pan``: move 90% of a screen; rescale y unless ``noy``."""
+        self.systems = []                # trial identifications are cleared by a pan
         x0, x1 = self.xymnx[0], self.xymnx[2]
         sz = x1 - x0
         if not left:
@@ -522,6 +526,7 @@ class SpectrumViewer(QWidget):
         self.redraw()
 
     def reset(self) -> None:
+        self.systems = []
         self.xymnx = list(self.svxymnx)
         self.redraw()
 
@@ -825,9 +830,9 @@ class SpectrumViewer(QWidget):
             "k": lambda: self.set_overlay("sky", not self.overlays["sky"]),
             "x": lambda: self.set_overlay("tel", not self.overlays["tel"]),
             "2": lambda: self.set_overlay("second", not self.overlays["second"]),
-            "F": self._cycle_column,
-            "m": lambda: self.mark_system("MgII", x), "c": lambda: self.mark_system("CIV", x),
-            "f": lambda: self.mark_system("FeII", x),
+            "f": self._cycle_column,
+            "M": lambda: self.mark_system("MgII", x), "C": lambda: self.mark_system("CIV", x),
+            "F": lambda: self.mark_system("FeII", x),
             "d": lambda: self.delete_system(x), "D": self.clear_systems,
             "S": lambda: self.smooth(), "U": lambda: self.smooth(reset=True),
             "s": lambda: self.smooth(second=True), "u": lambda: self.smooth(second=True, reset=True),
@@ -836,18 +841,18 @@ class SpectrumViewer(QWidget):
             "n": lambda: self.snr_at(x),
             "L": lambda: self._set_z_line(x, self.line[1]),
             "*": lambda: self._set_z_line(x, 2799.4), "&": lambda: self._set_z_line(x, 5008.24),
-            "v": self._toggle_lines,
+            "m": self._toggle_lines,
             "P": self._save_key, "q": self.closeRequested.emit,
         }
         if ch in simple:
             simple[ch]()
             return True
-        if ch in ("z", "M"):
+        if ch in ("z", "a"):
             if self.pending is None:
                 self.pending = (ch, x, y)
                 self.l_mark.set_xdata([x, x])
                 self.l_mark.set_visible(True)
-                self.say("Zoom: press z at the opposite corner" if ch == "z" else "Stats: press M at the other end")
+                self.say("Zoom: press z at the opposite corner" if ch == "z" else "Stats: press a at the other end")
                 self.canvas.draw_idle()
                 return True
             _, px, py = self.pending
