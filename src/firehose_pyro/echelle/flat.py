@@ -412,6 +412,15 @@ def _normalize_orders(image: np.ndarray, geom: OrderGeometry, piximg: np.ndarray
                 hit = np.nonzero(vals <= tweak_level * maxnorm)[0]
                 if hit.size:
                     tweaks[iorder, col] = grid[hit[0]]
+            xl, xr = tweaks[iorder]
+            # Deviation from IDL (PUNCHLIST 57): if the profile is already below the threshold
+            # at the slit centre, IDL collapses both edges to 0.5 (zero width) and crashes or writes
+            # garbage further on. Keep the untweaked edges for that order instead.
+            if (xl != -1.0 and xr != -1.0 and (xr - xl) < 0.5) or xl == 0.5 or xr == 0.5:
+                log.warning("fire_superfast_superflat: order %d tweak rejected (xleft=%.3f, xright=%.3f; "
+                            "illumination profile < %.2f of peak near slit centre); keeping untweaked edges",
+                            int(order), xl, xr, tweak_level)
+                tweaks[iorder] = -1.0
             of.xleft_tweak, of.xright_tweak = tweaks[iorder]
         fits_.append(of)
         if chk is not None:
