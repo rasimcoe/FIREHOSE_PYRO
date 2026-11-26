@@ -483,7 +483,13 @@ class SpectrumViewer(QWidget):
         if not ys:
             return None
         e = np.concatenate(es)
-        return SD.robust_limits(np.concatenate(ys), err=e if np.isfinite(e).any() else None)
+        lim = SD.robust_limits(np.concatenate(ys), err=e if np.isfinite(e).any() else None)
+        if lim is None:
+            return None
+        # Owner request: automatic limits never put the bottom above zero (only b / a box zoom do);
+        # a small margin keeps the zero line visible.
+        lo, hi = lim
+        return min(lo, -0.02 * abs(hi)), hi
 
     def autoscale_y(self) -> None:
         """y limits from the visible flux (robust percentiles; IDL ``x_specpan`` used min/max)."""

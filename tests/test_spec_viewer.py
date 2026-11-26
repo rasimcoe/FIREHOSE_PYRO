@@ -166,9 +166,9 @@ def test_zoom_pan_keys(viewer):
     assert v.xymnx[1] == -5 and v.xymnx[3] == 5
     v.key("{")
     assert v.xymnx[0] == pytest.approx(10100) and v.xymnx[2] == pytest.approx(10200)
-    v.key("]")                                          # rescales y to the visible data (1..4)
+    v.key("]")                                          # rescales y to the visible data (bottom kept <= 0)
     assert v.xymnx[0] == pytest.approx(10190)
-    assert 0.8 < v.xymnx[1] < 1.0 and 3.9 < v.xymnx[3] < 4.3
+    assert -0.1 < v.xymnx[1] <= 0.0 and 3.9 < v.xymnx[3] < 4.3
     v.key("[")
     assert v.xymnx[0] == pytest.approx(10100)
 
@@ -556,3 +556,17 @@ def test_view_spectrum_buttons(mwin, tmp_path):
     mwin.on_combine_view_selected()
     assert len(mwin.spectrum_windows) == 3
     assert "GAL has not been combined yet" in mwin.console.toPlainText()
+
+
+def test_auto_y_bottom_never_above_zero(viewer):
+    v = viewer                                           # continuum ~1, error 0.1: robust low end > 0
+    assert v.xymnx[1] <= 0.0                             # home view
+    v.autoscale_y()
+    assert v.xymnx[1] <= 0.0
+    v.pan()
+    assert v.xymnx[1] <= 0.0
+    v.step_order(1)
+    assert v.xymnx[1] <= 0.0
+    v.set_cursor(10300.0, 0.5, blit=False)
+    v.key("b")                                           # explicit: allowed above zero
+    assert v.xymnx[1] == 0.5
