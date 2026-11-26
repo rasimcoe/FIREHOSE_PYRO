@@ -21,7 +21,7 @@ def test_arc_jobs_oh_from_struct():
 
 def test_arc_jobs_source_default_forces_thar_with_tweak():
     # fire_pipe @ 650b720 sets OH_cal = 0 for every exposure: ThAr arc + fire_thar_tweak with the first frame
-    jobs = arc_jobs(_fs(), "/raw")
+    jobs = arc_jobs(_fs(), "/raw", oh_from_struct=False)
     assert [(j.name, j.lamp) for j in jobs] == [("3026", "ThAr"), ("3029", "ThAr")]
     assert jobs[0].tweak_with == "/raw/fire_3023.fits" and jobs[1].tweak_with is None
     assert [j.name for j in arc_jobs(_fs(), "/raw", frames=["fire_3024.fits"], oh_from_struct=True)] == ["3024", "3029"]

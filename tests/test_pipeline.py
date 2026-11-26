@@ -106,7 +106,7 @@ def test_select_frames_targets_frames_ranges():
 
 # ---------------------------------------------------------------- calibration choice
 def test_temporary_hack_forces_thar(env):
-    fs, pipe = _pipe(env, [_sci(30, oh=1)])
+    fs, pipe = _pipe(env, [_sci(30, oh=1)], oh_from_struct=False)
     res = pipe.run()
     assert fs[0].oh_cal == 0                               # IDL stores the hack back
     assert env.calls["arc"][0] == ("0010", "ThAr", str(env.raw / "fire_0030.fits"))
@@ -187,7 +187,7 @@ def test_no_tellurics_warns(env, caplog):
 # ---------------------------------------------------------------- skipping on error
 def test_skip_and_continue(env, monkeypatch):
     recs = [_sci(30, arcs=""), _sci(31, arcs="0011"), _sci(32, orderfile="Flat/Orders_9999.fits"), _sci(33)]
-    fs, pipe = _pipe(env, [r for r in recs])
+    fs, pipe = _pipe(env, [r for r in recs], oh_from_struct=False)   # ThAr path for the arc checks
     for r in recs:
         r.tfiles = ""
     res = pipe.run()
@@ -322,7 +322,7 @@ def test_prefs(tmp_path):
     assert p.oh_from_struct and p.archive_shift == "auto" and p.tweak_level == 0.8
     assert p.last_order_xfrac_offset == 0.05 and p.helio_mode == "idl" and not p.apply_illumflat
     d = P.PipelinePrefs()
-    assert not d.oh_from_struct and d.archive_shift == 34 and d.apply_illumflat and not d.clobber
+    assert d.oh_from_struct and d.archive_shift == 34 and d.apply_illumflat and not d.clobber
     f = tmp_path / "p.toml"
     f.write_text('[pipeline]\nchkobj = 1\nlast_order_xfrac_offset = "none"\n')
     q = P.PipelinePrefs.from_toml(f, base=p)

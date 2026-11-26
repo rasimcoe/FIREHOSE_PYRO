@@ -40,9 +40,10 @@ GUI widget calls (``fire_pipe_widget_status``, ``fire_siren, WIDGET=``) become l
 
 Deviations from the IDL source (all flagged for the owner):
 
-* ``scistruct.OH_cal = 0 ; Temporary hack!`` is honoured only with ``oh_from_struct=False``
-  (the default, = source; IDL then also stores ``OH_CAL = 0`` back into the struct). The Jan
-  2019 run used ``OH_CAL`` from the struct (``oh_from_struct=True``).
+* ``scistruct.OH_cal = 0 ; Temporary hack!`` is NOT applied by default (owner decision
+  2026-11-26, PUNCHLIST 18): ``OH_CAL`` comes from the FireStruct (``fire_mkstrct``: OH for science
+  frames >= 300 s, ThAr otherwise), as in the Jan 2019 run. ``oh_from_struct=False`` reproduces the
+  source hack (ThAr everywhere; IDL then also stores ``OH_CAL = 0`` back into the struct).
 * ``prefs.apply_illumflat`` / ``apply_illumflat_telluric``: the source applies the
   ``ILLUMFLATFILE`` in every ``fire_proc``. In the Jan 2019 ``Final`` files, ext 0 of every
   *science* frame is reproduced bit-exactly only *without* it, and of every *telluric* only
@@ -122,8 +123,8 @@ class PipelinePrefs:
 
     Port options (not in the IDL GUI; defaults follow the reference source 650b720):
 
-    * ``oh_from_struct``: use ``OH_CAL`` from the FireStruct (False = the source's hack, ThAr
-      everywhere; Jan 2019: True).
+    * ``oh_from_struct``: use ``OH_CAL`` from the FireStruct (True, default and Jan 2019;
+      False = the source's hack, ThAr everywhere).
     * ``archive_shift``: ``fire_ordermask(/FSR)`` archive shift for object finding and
       extraction (34 = source; ``'auto'`` reproduces 2019) and for ``calibrate_night``.
     * ``tweak_level``: flat-edge tweak threshold for ``calibrate_night`` (0.9; 2019: 0.8).
@@ -150,7 +151,7 @@ class PipelinePrefs:
     sep_sky_exp: bool = False
     reset_sky_matches: bool = False
     verbose: bool = True
-    oh_from_struct: bool = False
+    oh_from_struct: bool = True
     archive_shift: int | str = ARCHIVE_SHIFT
     tweak_level: float = TWEAK_LEVEL
     last_order_xfrac_offset: float | None = None

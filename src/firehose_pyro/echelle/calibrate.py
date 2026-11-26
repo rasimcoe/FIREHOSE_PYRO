@@ -35,7 +35,8 @@ IDL code that reduced the Jan 2019 data (flagged for the owner):
   source; the 2019 products need 0.8.
 * ``oh_from_struct``: ``fire_pipe`` @ 650b720 forces ThAr calibration for every exposure
   (``scistruct.OH_cal = 0 ; Temporary hack!``); the 2019 run used each science frame's own
-  OH lines (``OH_CAL = 1`` in its FireStruct). ``False`` (default) reproduces the source.
+  OH lines (``OH_CAL = 1`` in its FireStruct). ``True`` (default, owner decision 2026-11-26);
+  ``False`` reproduces the source.
 
 The ``Arcs/`` step only needs the Orders file, so it can be run on its own
 (``steps=('arcs',)``) against an existing reduction directory.
@@ -118,7 +119,7 @@ def _lamp(path: str) -> str:
 
 
 def arc_jobs(fs: FireStruct, rawdir: str | os.PathLike, frames: Sequence[str] | None = None,
-             oh_from_struct: bool = False) -> list[ArcJob]:
+             oh_from_struct: bool = True) -> list[ArcJob]:
     """The ``fire_arc2`` runs ``fire_pipe`` makes for the science records of ``fs``.
 
     ``frames``: restrict to these science frames (file names or numbers). For each science
@@ -181,7 +182,7 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
                     pixflats: Sequence[str] | None = None, illumflats: Sequence[str] | None = None,
                     science: Sequence[str] | None = None, steps: Sequence[str] = STEPS,
                     archive_shift: int | str = ARCHIVE_SHIFT, tweak_level: float = F.TWEAK_LEVEL,
-                    oh_from_struct: bool = False, orderfile: str | os.PathLike | None = None,
+                    oh_from_struct: bool = True, orderfile: str | os.PathLike | None = None,
                     chk: Callable | None = None, flat_chk: Callable | None = None) -> CalibResult:
     """Calibrate one night from raw frames; products go to ``outdir/Flat`` and ``outdir/Arcs``.
 
