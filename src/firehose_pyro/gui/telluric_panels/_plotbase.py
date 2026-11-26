@@ -71,6 +71,20 @@ class PlotWindow:
             self.ax.set_ylim(*self.yrange)
 
 
+def robust_yrange(values, pct: float = 95.0, scale: float = 1.2, neg: float = 0.05) -> list[float]:
+    """Hot-pixel-proof plot range: ``[-neg*top, top]`` with ``top = scale * pct``-th percentile.
+
+    Port deviation (owner request 2026-11-26): IDL used min/max (``xconkern``) or the 99.9th
+    percentile (``xscalelines``), so a single hot pixel squashed the spectrum flat.
+    """
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v)]
+    top = scale * float(np.percentile(v, pct)) if v.size else 1.0
+    if not np.isfinite(top) or top <= 0:
+        top = float(np.max(v)) if v.size and np.max(v) > 0 else 1.0
+    return [-neg * top, top]
+
+
 def zoom_range(cur, absr, zin: bool):
     """IDL ``*_zoom``: ``z = log2(delabs/del) +- 1``, half-window ``delabs/2^z/2`` about the centre."""
     delabs, d = absr[1] - absr[0], cur[1] - cur[0]

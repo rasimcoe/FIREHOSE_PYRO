@@ -39,7 +39,7 @@ from firehose_pyro.telluric._numerics import tabinv
 from firehose_pyro.telluric.kernel import KernelResult, normalize_spectrum, xconkern
 from firehose_pyro.telluric.xtellcor import KernelChoice
 
-from ._plotbase import COLORS, IdlPlotDialog, make_canvas
+from ._plotbase import COLORS, IdlPlotDialog, make_canvas, robust_yrange
 
 HELP = """xconkern: construct the convolution kernel from one H I line of the A0 V star.
 
@@ -91,7 +91,7 @@ class XconkernPanel(IdlPlotDialog):
         self.activewin = 1
         self._build()
         good = self.wave[self.wave > 0]
-        self.win1.set_abs([good.min(), good.max()], [0.0, float(np.nanmax(self.flux))])
+        self.win1.set_abs([good.min(), good.max()], robust_yrange(self.flux[self.wave > 0]))
         self.win2_ranges = None        # (xrange, yrange, absxrange, absyrange) of the normalised window
         if choice is not None:
             self.prefill(choice)

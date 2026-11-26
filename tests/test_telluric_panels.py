@@ -488,3 +488,17 @@ def test_choose_tellurics_dialog(app):
     assert d.viewer is not None
     d.on_continue()
     assert d.result() == 1 and d.selected() == [str(f) for f in files]
+
+
+def test_robust_yrange_ignores_hot_pixels():
+    import numpy as np
+
+    from firehose_pyro.gui.telluric_panels._plotbase import robust_yrange
+    rng = np.random.default_rng(1)
+    flux = 100 + rng.normal(0, 5, 5000)
+    flux[::500] = 1e6                                   # hot pixels
+    flux[10] = np.nan
+    lo, hi = robust_yrange(flux)
+    assert lo < 0 and -0.1 * hi < lo
+    assert 110 < hi < 140                               # 1.2 x 95th percentile, not the hot pixels
+    assert robust_yrange([]) == [-0.05, 1.0]

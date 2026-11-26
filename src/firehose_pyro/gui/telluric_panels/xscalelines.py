@@ -42,7 +42,7 @@ from firehose_pyro.telluric.scalelines import (
 )
 from firehose_pyro.telluric.tellspec import telluric
 
-from ._plotbase import COLORS, IdlPlotDialog, float_spin, labeled_field, make_canvas
+from ._plotbase import COLORS, IdlPlotDialog, float_spin, labeled_field, make_canvas, robust_yrange
 
 HELP = """xscalelines: adjust the strength of the Vega H I lines order by order.
 
@@ -207,11 +207,9 @@ class XscalelinesPanel(IdlPlotDialog):
             self.spec = (ow.astype(np.float64), self.obj.spec[self.stdidx, 1] * t)
 
     def getminmax(self) -> None:
-        """``xscalelines_getminmax``: x = order range, y = [0, 99.9th percentile]."""
+        """``xscalelines_getminmax``: x = order range, y = robust range (IDL: [0, 99.9th percentile])."""
         wave, s = self.spec
-        s = np.sort(s[np.isfinite(s)])
-        mx = float(s[int(s.size * 0.999)]) if s.size else 1.0
-        self.win_spec.set_abs([float(np.nanmin(wave)), float(np.nanmax(wave))], [0.0, mx])
+        self.win_spec.set_abs([float(np.nanmin(wave)), float(np.nanmax(wave))], robust_yrange(s))
         self.windows["scale"].set_abs(self.win_spec.xrange)
 
     def scalelines(self) -> ScaleLines:
