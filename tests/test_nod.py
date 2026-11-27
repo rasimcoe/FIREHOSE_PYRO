@@ -93,6 +93,11 @@ def test_verify_partner_accepts_opposite_rejects_same():
     assert not same.ok
     flat = NOD.verify_partner(a - (a - np.float32(0.0)), good, x, XA)        # identical frame: no negative
     assert not flat.ok
+    # same position (object cancels) plus a sky-residual dip elsewhere (J0439 1038-1039)
+    a4, _ = _frame(tset, XA, 9)
+    dip = np.where((np.abs(x - 0.55) < 0.03) & (om > 0), 6.0, 0.0).astype(np.float32)
+    same2 = NOD.verify_partner(a - a4 - dip, good, x, XA)
+    assert not same2.ok and "object not in the difference" in same2.reason
     weak, _ = _frame(tset, XB, 7, amp=30.0)                                  # a sky dip, not the object
     shallow = NOD.verify_partner(a - weak, good, x, XA)
     assert not shallow.ok and "shallow" in shallow.reason

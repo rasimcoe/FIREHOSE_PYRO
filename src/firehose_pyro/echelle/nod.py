@@ -17,9 +17,11 @@ frame number (ties: the later frame). Each candidate is processed exactly like t
 (same pixel and illumination flats), and the difference ``D = sci - partner`` is collapsed along
 the slit in order 15 (good S/N, low sky): the median of ``D`` in 40 bins of slit fraction. The
 candidate is accepted if the most negative interior bin ``x_neg`` is more than 0.15 of the slit
-from the science object's ``XFRACPOS``, below ``-3 sigma`` (baseline and sigma = median and
-1.4826 x MAD of the bins more than 0.12 from both traces), and at least 0.3 as deep as the
-object's peak in the same profile. The header keyword SLITPOS is not used
+from the science object's ``XFRACPOS`` and below ``-3 sigma``, the object itself is still above
+``5 sigma`` at ``x_obj`` (a same-position frame cancels it), and the negative trace is at least
+half as deep as the object's peak (baseline = median of the bins more than 0.12 from both traces;
+sigma = the statistical error of a bin median, or the scatter of those background bins if larger,
+up to 3x). The header keyword SLITPOS is not used
 (it is unreliable: e.g. 3050 says B but is at A). The first accepted candidate wins; if none,
 the frame keeps the sky model in all orders (``NODPART = 'NONE'``).
 
@@ -65,7 +67,8 @@ log = logging.getLogger(__name__)
 VERIFY_ORDER = 15            # order used to verify a partner (good S/N, low sky)
 MIN_SEPARATION = 0.15        # |x_neg - x_obj| (slit fraction) for an opposite-nod partner
 MIN_SIGNIFICANCE = 3.0       # negative peak below -3 sigma of the collapsed profile
-MIN_DEPTH = 0.3              # ... and at least this fraction of the object's peak in the profile
+MIN_DEPTH = 0.5              # ... and at least this fraction of the object's peak in the profile
+MIN_PEAK_SIG = 5.0           # the object itself must remain in the difference (not cancelled by the partner)
 BG_EXCLUDE = 0.12            # profile bins this close to either trace are left out of baseline/noise
 EXPTIME_TOL = 0.01           # relative EXPTIME match
 MAX_GAP_DAYS = 0.5           # candidates from the same night only (|JD difference|)
@@ -119,9 +122,11 @@ class PartnerCheck:
     fwhm: float = np.nan  # object FWHM (slit fraction) in the collapsed profile (accepted partners)
 
 
-def collapse_profile(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, nbin: int = NBIN
-                     ) -> tuple[np.ndarray, np.ndarray]:
-    """Median of ``diff[good]`` in ``nbin`` bins of slit fraction ``ximg``: (bin centres, profile; NaN if empty)."""
+def collapse_profile(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, nbin: int = NBIN,
+                     with_errors: bool = False):
+    """Median of ``diff[good]`` in ``nbin`` bins of slit fraction ``ximg``: (bin centres, profile; NaN if
+    empty) and, with ``with_errors``, the statistical error of each bin's median
+    (``1.2533 * 1.4826 * MAD / sqrt(n)``)."""
     x = ximg[good]
     d = diff[good]
     b = np.clip((x * nbin).astype(np.int64), 0, nbin - 1)
@@ -129,10 +134,15 @@ def collapse_profile(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, nbin:
     b, d = b[order], d[order]
     edges = np.searchsorted(b, np.arange(nbin + 1))
     prof = np.full(nbin, np.nan)
+    err = np.full(nbin, np.nan)
     for i in range(nbin):
-        if edges[i + 1] > edges[i]:
-            prof[i] = np.median(d[edges[i]:edges[i + 1]])
-    return (np.arange(nbin) + 0.5) / nbin, prof
+        n = edges[i + 1] - edges[i]
+        if n > 0:
+            v = d[edges[i]:edges[i + 1]]
+            prof[i] = np.median(v)
+            err[i] = 1.2533 * 1.4826 * np.median(np.abs(v - prof[i])) / np.sqrt(n)
+    xc = (np.arange(nbin) + 0.5) / nbin
+    return (xc, prof, err) if with_errors else (xc, prof)
 
 
 def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: float,
@@ -143,7 +153,7 @@ def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: 
     ``good``: the pixels of the verification order (order 15 of the FSR mask, good in both
     frames); ``ximg``: slit fraction (``slits2x``); ``x_obj``: the science object's ``XFRACPOS``.
     """
-    xc, prof = collapse_profile(diff, good, ximg, nbin)
+    xc, prof, err = collapse_profile(diff, good, ximg, nbin, with_errors=True)
     ok = np.isfinite(prof)
     if ok.sum() < 5:
         return PartnerCheck(False, np.nan, 0.0, 0.0, "too few pixels in the verification order")
@@ -152,12 +162,15 @@ def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: 
         return PartnerCheck(False, np.nan, 0.0, 0.0, "no interior bins")
     i = int(np.flatnonzero(search)[np.argmin(prof[search])])
     x_neg = float(xc[i])
-    # baseline and noise from the bins away from both traces (the traces would inflate the MAD)
+    # baseline from the bins away from both traces; noise = statistical error of a bin's median, or
+    # the scatter of those background bins if larger (sky residuals)
     bg = ok & (np.abs(xc - x_neg) > BG_EXCLUDE) & (np.abs(xc - float(x_obj)) > BG_EXCLUDE)
     if bg.sum() < 5:
         bg = ok
     med = float(np.median(prof[bg]))
-    sig = 1.4826 * float(np.median(np.abs(prof[bg] - med)))
+    sig_stat = float(np.median(err[ok]))
+    sig_bg = 1.4826 * float(np.median(np.abs(prof[bg] - med))) if bg.sum() >= 5 else 0.0
+    sig = max(sig_stat, min(sig_bg, 3.0 * sig_stat))
     signif = (float(prof[i]) - med) / sig if sig > 0 else (-np.inf if prof[i] < med else 0.0)
     sep = abs(x_neg - float(x_obj))
     near = ok & (np.abs(xc - float(x_obj)) <= 1.0 / nbin + 1e-9)
@@ -167,7 +180,10 @@ def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: 
     if not signif < -min_sig:
         return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} not significant "
                                                        f"({signif:.1f} sigma)")
-    if peak > 0 and med - float(prof[i]) < MIN_DEPTH * peak:
+    if not (sig > 0 and peak / sig > MIN_PEAK_SIG):
+        return PartnerCheck(False, x_neg, signif, sep, f"object not in the difference image (peak "
+                                                       f"{peak / sig if sig > 0 else 0:.1f} sigma): same position")
+    if med - float(prof[i]) < MIN_DEPTH * peak:
         return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} too shallow "
                                                        f"({(med - prof[i]) / peak:.2f} of the object peak)")
     return PartnerCheck(True, x_neg, signif, sep, fwhm=_fwhm(xc, prof - med, float(x_obj), nbin))
