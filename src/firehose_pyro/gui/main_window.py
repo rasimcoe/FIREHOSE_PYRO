@@ -588,6 +588,7 @@ class FirehoseWindow(QMainWindow):
         # not in IDL: run progress (overall + one row per running frame), serial and parallel (PUNCHLIST 38/F2)
         from firehose_pyro.gui.progress_panel import ExtractProgressPanel
         self.extract_progress = ExtractProgressPanel(on_frame_finished=self.populate_telluric_tree)
+        self.extract_progress.cancel_bt.clicked.connect(self.on_cancel_job)
         col.addWidget(self.extract_progress)
         col.addStretch(1)
 
@@ -794,6 +795,7 @@ class FirehoseWindow(QMainWindow):
         if self.jobs.busy:
             self.jobs.cancel()
             self.cancel_bt.setEnabled(False)
+            self.extract_progress.cancelling()
             self.say("Cancel requested; the job stops at the next step...")
 
     # ================================================================ menu events

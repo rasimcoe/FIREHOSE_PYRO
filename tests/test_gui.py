@@ -663,3 +663,30 @@ def test_extract_plot_window_and_wiring(app, win):
     win.extract_plot("profile", dict(order=31, xx=xb, yy=g, xbin=xb, ybin=g, gfit=g, fwhm_arcsec=1.0))
     assert win.extract_plot_window is not None
     win.extract_plot_window.close()
+
+
+def test_extract_tab_cancel_button(app, win):
+    """The Extract tab has a visible 'Cancel run' button, live only while a reduction runs."""
+    import threading
+    bt = win.extract_progress.cancel_bt
+    assert not bt.isEnabled()
+    release = threading.Event()
+
+    def work(token):
+        while not release.is_set():
+            token.check()
+            release.wait(0.02)
+        return None
+
+    win.extract_progress.start("serial")
+    win.run_job("fire_pipe", work, on_finish=win.extract_progress.stop)
+    assert bt.isEnabled()
+    bt.click()                                            # cancels the job
+    assert not bt.isEnabled() and bt.text().startswith("Cancelling")
+    assert win.jobs.wait(5000)
+    for _ in range(50):
+        app.processEvents()
+        if bt.text() == "Cancel run":
+            break
+    release.set()
+    assert bt.text() == "Cancel run" and not bt.isEnabled()

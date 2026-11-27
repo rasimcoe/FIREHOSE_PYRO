@@ -17,7 +17,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from firehose_pyro.echelle.pipeline import PROGRESS_FINAL, PROGRESS_QUEUED, PROGRESS_START
 
@@ -105,6 +114,12 @@ class ExtractProgressPanel(QFrame):
         top.addStretch(1)
         self.mode_label = QLabel("")
         top.addWidget(self.mode_label)
+        self.cancel_bt = QPushButton("Cancel run")
+        self.cancel_bt.setObjectName("extract_cancel")
+        self.cancel_bt.setToolTip("Stop the reduction: frames not yet started are dropped, running frames stop at "
+                                  "their next step; only finished frames are kept")
+        self.cancel_bt.setEnabled(False)
+        top.addWidget(self.cancel_bt)
         lay.addLayout(top)
         self.overall = QProgressBar()
         self.overall.setObjectName("extract_overall")
@@ -133,13 +148,22 @@ class ExtractProgressPanel(QFrame):
         self.model.reset()
         self._seen = (-1, -1)
         self.mode_label.setText(mode)
+        self.cancel_bt.setText("Cancel run")
+        self.cancel_bt.setEnabled(True)
         self.refresh()
         self.timer.start()
+
+    def cancelling(self) -> None:
+        """Cancel was pressed: show it until the run actually ends."""
+        self.cancel_bt.setEnabled(False)
+        self.cancel_bt.setText("Cancelling…")
 
     def stop(self) -> None:
         """The run ended: a last redraw, then stop polling."""
         self.refresh()
         self.timer.stop()
+        self.cancel_bt.setEnabled(False)
+        self.cancel_bt.setText("Cancel run")
 
     # ------------------------------------------------------------ drawing
     def _row(self, i: int) -> tuple[QLabel, QLabel, QProgressBar]:
