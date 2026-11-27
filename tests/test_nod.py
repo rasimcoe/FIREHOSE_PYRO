@@ -34,6 +34,9 @@ def test_nod_candidates_order_and_filters():
     assert c == ["fire_0031.fits", "fire_0029.fits", "fire_0028.fits", "fire_0034.fits"]
     assert "fire_0035.fits" in NOD.nod_candidates(fs, fs[2], honor_use=False)
     assert NOD.nod_candidates(FireStruct([_rec(30)]), _rec(30)) == []
+    # another night (JD > 0.5 d away) is not a candidate
+    fs2 = FireStruct([_rec(1030, jd=58500.6), _rec(1031, jd=58500.62), _rec(3031, jd=58502.6)])
+    assert NOD.nod_candidates(fs2, fs2[0]) == ["fire_1031.fits"]
 
 
 # ---------------------------------------------------------------- synthetic echelle frames
@@ -89,6 +92,9 @@ def test_verify_partner_accepts_opposite_rejects_same():
     assert not same.ok
     flat = NOD.verify_partner(a - (a - np.float32(0.0)), good, x, XA)        # identical frame: no negative
     assert not flat.ok
+    weak, _ = _frame(tset, XB, 7, amp=30.0)                                  # a sky dip, not the object
+    shallow = NOD.verify_partner(a - weak, good, x, XA)
+    assert not shallow.ok and "shallow" in shallow.reason
 
 
 def test_select_partner_first_valid_and_fallback():
@@ -142,6 +148,11 @@ def test_negative_trace_mask():
     cols = np.flatnonzero(m[10])
     assert cols.min() == int(np.ceil(xneg[0] - 3)) and cols.max() == int(np.floor(xneg[0] + 3))
     assert not m[:, :400].any()
+    o["FWHM"] = 6.0                                            # 2 FWHM = 12 px > half the throw (3.5 px)
+    m2 = NOD.negative_trace_mask(o, left, right, (11,), XB - XA, NX)
+    half = 0.5 * (XB - XA) * (right[20, 10] - left[20, 10])
+    cols = np.flatnonzero(m2[10])
+    assert cols.min() >= xneg[10] - half and cols.max() <= xneg[10] + half
 
 
 # ---------------------------------------------------------------- pipeline integration

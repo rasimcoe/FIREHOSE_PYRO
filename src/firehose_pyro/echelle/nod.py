@@ -11,13 +11,15 @@ the IDL behaviour) the pipeline subtracts the nod partner instead. The owner kee
 everywhere else, because A-B costs sqrt(2) in noise in the read-noise-limited orders.
 
 Partner selection (:func:`nod_candidates`, :func:`verify_partner`): candidates are the SCIENCE
-records of the same OBJECT with EXPTIME within 1%, excluding the frame itself (and ``USE = 0``
-frames when ``honor_use``), ordered by distance in frame number (ties: the later frame). Each
-candidate is processed exactly like the science frame (same pixel and illumination flats), and
-the difference ``D = sci - partner`` is collapsed along the slit in order 15 (good S/N, low sky):
-the median of ``D`` in bins of slit fraction. The candidate is accepted if the most negative bin
-``x_neg`` is more than 0.15 of the slit from the science object's ``XFRACPOS`` and below
-``-3 sigma`` (sigma = 1.4826 x MAD of the binned profile). The header keyword SLITPOS is not used
+records of the same OBJECT with EXPTIME within 1% from the same night (JD within 0.5 d),
+excluding the frame itself (and ``USE = 0`` frames when ``honor_use``), ordered by distance in
+frame number (ties: the later frame). Each candidate is processed exactly like the science frame
+(same pixel and illumination flats), and the difference ``D = sci - partner`` is collapsed along
+the slit in order 15 (good S/N, low sky): the median of ``D`` in 40 bins of slit fraction. The
+candidate is accepted if the most negative interior bin ``x_neg`` is more than 0.15 of the slit
+from the science object's ``XFRACPOS``, below ``-3 sigma`` (baseline and sigma = median and
+1.4826 x MAD of the bins more than 0.12 from both traces), and at least 0.3 as deep as the
+object's peak in the same profile. The header keyword SLITPOS is not used
 (it is unreliable: e.g. 3050 says B but is at A). The first accepted candidate wins; if none,
 the frame keeps the sky model in all orders (``NODPART = 'NONE'``).
 
@@ -31,8 +33,8 @@ before ``fire_echextobj`` (which is unchanged):
   include the sky and read noise of both frames. The local sky fit then only models the small sky
   change between the two exposures.
 * ``sciivar' = 1 / (1/ivar_A + 1/ivar_B)`` (0 where either is 0), and 0 within
-  ``max(2 FWHM, aperture)`` pixels of the partner's negative trace
-  (``trace_B = trace_A + (x_neg - x_obj) * slit width``, row by row).
+  ``max(2 FWHM, aperture)`` pixels of the partner's negative trace, capped at half the distance to
+  the object (``trace_B = trace_A + (x_neg - x_obj) * slit width``, row by row).
 
 Consequences: in the nod orders the ``Final`` sky image (ext 2) and the ``SKY`` column of the
 object file hold ``Svar`` (about twice the sky), not the sky, and ``Final`` ext 0 holds
@@ -58,7 +60,10 @@ log = logging.getLogger(__name__)
 VERIFY_ORDER = 15            # order used to verify a partner (good S/N, low sky)
 MIN_SEPARATION = 0.15        # |x_neg - x_obj| (slit fraction) for an opposite-nod partner
 MIN_SIGNIFICANCE = 3.0       # negative peak below -3 sigma of the collapsed profile
+MIN_DEPTH = 0.3              # ... and at least this fraction of the object's peak in the profile
+BG_EXCLUDE = 0.12            # profile bins this close to either trace are left out of baseline/noise
 EXPTIME_TOL = 0.01           # relative EXPTIME match
+MAX_GAP_DAYS = 0.5           # candidates from the same night only (|JD difference|)
 NBIN = 40                    # slit-fraction bins of the collapsed profile
 EDGE = 0.05                  # slit-fraction bins this close to an edge are not searched
 
@@ -74,8 +79,9 @@ def _frame_number(name: str) -> int | None:
 
 def nod_candidates(fs, rec, honor_use: bool = True) -> list[str]:
     """Possible nod partners of science record ``rec`` in FireStruct ``fs``: ``FITSFILE`` names of
-    the SCIENCE records of the same OBJECT with EXPTIME within 1%, excluding ``rec`` itself (and
-    ``USE = 0`` records when ``honor_use``), nearest frame number first (ties: the later frame)."""
+    the SCIENCE records of the same OBJECT with EXPTIME within 1% taken within 0.5 d (same night;
+    when both JDs are known), excluding ``rec`` itself (and ``USE = 0`` records when
+    ``honor_use``), nearest frame number first (ties: the later frame)."""
     me = _frame_number(rec.fitsfile)
     obj = rec.object.strip()
     t0 = float(rec.exptime)
@@ -91,6 +97,8 @@ def nod_candidates(fs, rec, honor_use: bool = True) -> list[str]:
         t = float(r.exptime)
         if t0 <= 0 or abs(t - t0) > EXPTIME_TOL * t0:
             continue
+        if float(rec.jd) > 0 and float(r.jd) > 0 and abs(float(r.jd) - float(rec.jd)) > MAX_GAP_DAYS:
+            continue                                     # another night (other calibrations, flexure)
         out.append((abs(n - me) if me is not None else n, -n, r.fitsfile.strip()))
     return [name for _, _, name in sorted(out)]
 
@@ -133,20 +141,29 @@ def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: 
     ok = np.isfinite(prof)
     if ok.sum() < 5:
         return PartnerCheck(False, np.nan, 0.0, 0.0, "too few pixels in the verification order")
-    med = float(np.median(prof[ok]))
-    sig = 1.4826 * float(np.median(np.abs(prof[ok] - med)))
     search = ok & (xc > EDGE) & (xc < 1.0 - EDGE)
     if not search.any():
         return PartnerCheck(False, np.nan, 0.0, 0.0, "no interior bins")
     i = int(np.flatnonzero(search)[np.argmin(prof[search])])
     x_neg = float(xc[i])
+    # baseline and noise from the bins away from both traces (the traces would inflate the MAD)
+    bg = ok & (np.abs(xc - x_neg) > BG_EXCLUDE) & (np.abs(xc - float(x_obj)) > BG_EXCLUDE)
+    if bg.sum() < 5:
+        bg = ok
+    med = float(np.median(prof[bg]))
+    sig = 1.4826 * float(np.median(np.abs(prof[bg] - med)))
     signif = (float(prof[i]) - med) / sig if sig > 0 else (-np.inf if prof[i] < med else 0.0)
     sep = abs(x_neg - float(x_obj))
+    near = ok & (np.abs(xc - float(x_obj)) <= 1.0 / nbin + 1e-9)
+    peak = float(np.max(prof[near])) - med if near.any() else 0.0
     if sep <= min_sep:
         return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f}, same position as the object")
     if not signif < -min_sig:
         return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} not significant "
                                                        f"({signif:.1f} sigma)")
+    if peak > 0 and med - float(prof[i]) < MIN_DEPTH * peak:
+        return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} too shallow "
+                                                       f"({(med - prof[i]) / peak:.2f} of the object peak)")
     return PartnerCheck(True, x_neg, signif, sep)
 
 
@@ -200,7 +217,8 @@ def select_partner(candidates: Sequence[str], load: Callable[[str], tuple[np.nda
 
 def negative_trace_mask(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarray, orders: Sequence[int],
                         dx: float, nx: int) -> np.ndarray:
-    """Pixels within ``max(2 FWHM, aperture)`` of the partner's negative trace in ``orders``.
+    """Pixels within ``max(2 FWHM, aperture)`` of the partner's negative trace in ``orders``, but
+    never more than half-way to the object (FIRE's nod throw is only ~0.35 of the slit).
 
     ``slit_l``/``slit_r``: order edges, ``(norders, ny)`` (trace index ``31 - order``); the
     negative trace is ``TRACE + dx * (right - left)`` row by row (``dx`` in slit fraction).
@@ -218,7 +236,8 @@ def negative_trace_mask(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarr
         if not fwhm > 0:
             fwhm = 0.12 * float(np.median(width))
         hw = max(2.0 * fwhm, float(np.max(objstr["APER"][r])))
-        mask |= np.abs(cols - neg[:, None]) <= hw
+        hw = np.minimum(hw, 0.5 * abs(dx) * width)      # never past the midpoint towards the object
+        mask |= np.abs(cols - neg[:, None]) <= hw[:, None]
     return mask
 
 
