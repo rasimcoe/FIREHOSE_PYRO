@@ -62,7 +62,7 @@ from firehose_pyro.echelle import tilts, wavecal
 from firehose_pyro.echelle.ordermask import ordermask, row_cuts_from_kwarg
 from firehose_pyro.echelle.proc import proc
 from firehose_pyro.echelle.trace import findslits
-from firehose_pyro.echelle.traceset import SlitSet, read_orders, write_orders
+from firehose_pyro.echelle.traceset import SlitSet, read_orders, read_orders_pretweak, write_orders
 from firehose_pyro.io.firestrct import FireStruct, read_firestrct
 from firehose_pyro.io.naming import Product, is_empty, list_to_names, names_to_list, product_filename
 
@@ -257,7 +257,8 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
         res.archive_shift = tr.archive_shift
         slits = SlitSet.from_pair(*tr.tset_slits)
     else:
-        _, slits = read_orders(res.orderfile)
+        # edges before any earlier flat tweak, so re-running the flats doesn't tweak twice (PUNCHLIST 15)
+        slits = read_orders_pretweak(res.orderfile)
         res.archive_shift = fits.getheader(res.orderfile).get("ARCSHIFT")
     ashift = res.archive_shift if res.archive_shift is not None else archive_shift
 
@@ -287,9 +288,12 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
         if mf.illumflat is not None:
             F.write_flat(res.illumflatfile, mf.illumflat, illumflats, overwrite=True)
         if mf.tset_tweaked is not None:
+            pretweak = slits
+            hdr = fits.getheader(res.orderfile) if res.orderfile.exists() else None   # keep ARCSHIFT, FLATS
             slits = mf.tset_tweaked
             res.tweaks = mf.illum_result.tweaks
-            write_orders(res.orderfile, ordermask(slits, fsr=True, archive_shift=ashift), slits)
+            write_orders(res.orderfile, ordermask(slits, fsr=True, archive_shift=ashift), slits, header=hdr,
+                         pretweak=pretweak)
 
     # 4. wavelength solutions (fire_pipe -> fire_arc2 [+ fire_thar_tweak])
     if "arcs" in steps:

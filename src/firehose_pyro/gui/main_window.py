@@ -204,6 +204,8 @@ class FirehoseWindow(QMainWindow):
         self.gui_prefs = GuiPrefs.from_pipeline_prefs(self.base_prefs)
         self.catalogs: list[str] = []
         self.jobs = JobManager(self)
+        from firehose_pyro.gui.sleep_guard import SleepGuard
+        self.sleep_guard = SleepGuard(self)
         self.bridge = GuiBridge(self)
         self.prefs_dialog: PrefsDialog | None = None
         self.actions: dict[str, QAction] = {}
@@ -662,6 +664,10 @@ class FirehoseWindow(QMainWindow):
         self.cancel_bt.setEnabled(True)
         job = self.jobs.current
         self.job_label.setText(f"Running: {job.name}" if busy and job else "")
+        if busy and job:
+            self.sleep_guard.job_started(job.name)     # extraction only, on AC power, lid open (F5)
+        else:
+            self.sleep_guard.job_finished()
 
     # ================================================================ state helpers
     def raw_dir(self) -> str:
@@ -1425,6 +1431,7 @@ class FirehoseWindow(QMainWindow):
         if self.jobs.busy:
             self.jobs.cancel()
             self.jobs.wait(10000)
+        self.sleep_guard.job_finished()
         remove_handler(self.handler)
         close = getattr(self.display, "close", None)
         if close:

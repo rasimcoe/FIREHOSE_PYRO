@@ -384,10 +384,13 @@ class OrderStruct:
 
 # --------------------------------------------------------------------------- Orders file
 def write_orders(path: str | os.PathLike, omask: np.ndarray, tset_slits,
-                 header: fits.Header | None = None, flats=None) -> None:
+                 header: fits.Header | None = None, flats=None, pretweak=None) -> None:
     """Write ``Orders_*.fits``: ext0 int16 order mask, ext1 the 2-row trace-set table (``mwrfits`` layout).
 
-    ``fire_findslits`` also adds FLATS/NFLATS cards to the primary header.
+    ``fire_findslits`` also adds FLATS/NFLATS cards to the primary header. ``pretweak`` (not
+    IDL; PUNCHLIST 15/7): the edges *before* the flat-stage illumination tweak, stored as an
+    extra table ``PRETWEAK`` (ext 2) so a re-run of the flats tweaks from the same edges
+    instead of tweaking the tweaked ones. IDL readers only look at ext 0/1.
     """
     hdr = fits.Header() if header is None else header.copy()
     for k in ("SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "EXTEND", "BZERO", "BSCALE"):
@@ -395,8 +398,21 @@ def write_orders(path: str | os.PathLike, omask: np.ndarray, tset_slits,
     if flats:
         hdr["FLATS"] = ",".join(os.path.basename(f) for f in flats)
         hdr["NFLATS"] = len(flats)
-    prim = fits.PrimaryHDU(np.asarray(omask, dtype=np.int16), header=hdr)
-    fits.HDUList([prim, traceset_table(list(tset_slits))]).writeto(path, overwrite=True)
+    hdus = [fits.PrimaryHDU(np.asarray(omask, dtype=np.int16), header=hdr), traceset_table(list(tset_slits))]
+    if pretweak is not None:
+        pre = traceset_table(list(pretweak))
+        pre.name = "PRETWEAK"
+        hdus.append(pre)
+        hdus[0].header["TWEAKED"] = (True, "ext1 flat-tweaked edges; ext2 pre-tweak")
+    fits.HDUList(hdus).writeto(path, overwrite=True)
+
+
+def read_orders_pretweak(path: str | os.PathLike) -> SlitSet:
+    """Edges to start the flats from: ext ``PRETWEAK`` if the file has one (written by this
+    port), else ext 1 (traced, or an IDL file whose tweak can't be undone)."""
+    with fits.open(path, memmap=False) as h:
+        ext = "PRETWEAK" if "PRETWEAK" in h else 1
+        return SlitSet.from_table(h[ext].data)
 
 
 def read_orders(path: str | os.PathLike) -> tuple[np.ndarray, SlitSet]:

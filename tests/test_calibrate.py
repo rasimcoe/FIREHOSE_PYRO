@@ -25,3 +25,46 @@ def test_arc_jobs_source_default_forces_thar_with_tweak():
     assert [(j.name, j.lamp) for j in jobs] == [("3026", "ThAr"), ("3029", "ThAr")]
     assert jobs[0].tweak_with == "/raw/fire_3023.fits" and jobs[1].tweak_with is None
     assert [j.name for j in arc_jobs(_fs(), "/raw", frames=["fire_3024.fits"], oh_from_struct=True)] == ["3024", "3029"]
+
+
+def test_rerunning_flats_does_not_tweak_twice(tmp_path, monkeypatch):
+    """PUNCHLIST 15/7: the flats step tweaks from the pre-tweak edges stored in the Orders file."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from astropy.io import fits
+
+    from firehose_pyro.echelle import calibrate as C
+    from firehose_pyro.echelle.traceset import SlitSet, read_orders, read_orders_pretweak, write_orders
+    coeff = np.zeros((2, 21, 3))
+    coeff[0, :, 0] = 100 + 80 * np.arange(21)
+    coeff[1, :, 0] = coeff[0, :, 0] + 60
+    traced = SlitSet(coeff)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for n in ("3002", "3004", "3014"):
+        fits.PrimaryHDU(np.zeros((4, 4), np.float32), fits.Header({"SLIT": "0.60"})).writeto(raw / f"fire_{n}.fits")
+    out = tmp_path / "redux"
+    (out / "Flat").mkdir(parents=True)
+    orderfile = out / "Flat" / "Orders_3010.fits"
+    write_orders(orderfile, np.zeros((4, 4), np.int16), traced, header=fits.Header({"ARCSHIFT": 44}))
+    seen = []
+
+    def fake_makeflat(pix, illum, slits, piximg, **kw):
+        seen.append(slits.coeff.copy())
+        return SimpleNamespace(pixflat=None, illumflat=None, tset_tweaked=slits.shifted(2.0, -3.0),
+                               illum_result=SimpleNamespace(tweaks=None))
+    monkeypatch.setattr(C, "proc", lambda f: SimpleNamespace(flux=np.zeros((4, 4))))
+    monkeypatch.setattr(C.tilts, "makescipix", lambda *a, **k: SimpleNamespace(piximg=np.zeros((4, 4))))
+    monkeypatch.setattr(C.F, "makeflat", fake_makeflat)
+    monkeypatch.setattr(C, "ordermask", lambda *a, **k: np.zeros((4, 4), np.int16))
+    for _ in range(2):                                   # Make Flat twice
+        C.calibrate_night(C.FireStruct(), raw, out, "fire_3010.fits", "fire_3002.fits", pixflats=["fire_3004.fits"],
+                          illumflats=["fire_3014.fits"], steps=("tilts", "flats"), orderfile=orderfile)
+    np.testing.assert_array_equal(seen[0], traced.coeff)
+    np.testing.assert_array_equal(seen[1], traced.coeff)            # not the tweaked edges
+    _, final = read_orders(orderfile)
+    np.testing.assert_array_equal(final.coeff, traced.shifted(2.0, -3.0).coeff)   # tweaked once
+    np.testing.assert_array_equal(read_orders_pretweak(orderfile).coeff, traced.coeff)
+    hdr = fits.getheader(orderfile)
+    assert hdr["ARCSHIFT"] == 44 and hdr["TWEAKED"]                # header kept

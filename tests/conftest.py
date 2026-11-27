@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+os.environ.setdefault("FIREHOSE_SLEEP_GUARD", "0")    # GUI tests must not run caffeinate
+
 
 @pytest.fixture(scope="session")
 def legacy_dir() -> Path:
