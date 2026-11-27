@@ -585,6 +585,10 @@ class FirehoseWindow(QMainWindow):
                                  tooltip="Set preferences / interaction level for extraction process"))
         r.addStretch(1)
         col.addLayout(r)
+        # not in IDL: run progress (overall + one row per running frame), serial and parallel (PUNCHLIST 38/F2)
+        from firehose_pyro.gui.progress_panel import ExtractProgressPanel
+        self.extract_progress = ExtractProgressPanel(on_frame_finished=self.populate_telluric_tree)
+        col.addWidget(self.extract_progress)
         col.addStretch(1)
 
     def _tab_telluric(self) -> None:
@@ -726,7 +730,12 @@ class FirehoseWindow(QMainWindow):
         return [it.data(Qt.ItemDataRole.UserRole) or it.text() for it in items]
 
     def populate_telluric_tree(self) -> None:
-        """``populate_telluric_tree``: rebuild the Telluric tree and the Combine list."""
+        """``populate_telluric_tree``: rebuild the Telluric tree and the Combine list.
+
+        Also called each time a frame finishes during a pipeline run (PUNCHLIST F3), so the
+        selection (Telluric tree item, Combine targets) is kept across rebuilds."""
+        sel = [it.text(0) for it in self.w_telcor_targets.selectedItems()]
+        csel = set(self._selected(self.w_combine_targets))
         self.w_telcor_targets.clear()
         if self.fs is None:
             return
@@ -737,9 +746,15 @@ class FirehoseWindow(QMainWindow):
                 branch.addChild(QTreeWidgetItem([leaf]))
             self.w_telcor_targets.addTopLevelItem(branch)
             branch.setExpanded(True)
+            for item in [branch] + [branch.child(k) for k in range(branch.childCount())]:
+                if item.text(0) in sel:
+                    item.setSelected(True)
         if tree:
             self.w_combine_targets.clear()
             self.w_combine_targets.addItems(list(tree))
+            for k in range(self.w_combine_targets.count()):
+                if self.w_combine_targets.item(k).text() in csel:
+                    self.w_combine_targets.item(k).setSelected(True)
 
     @staticmethod
     def _selected(widget: QListWidget) -> list[str]:
@@ -1190,15 +1205,24 @@ class FirehoseWindow(QMainWindow):
     def pipeline_prefs(self) -> PipelinePrefs:
         return self.gui_prefs.to_pipeline_prefs(self.base_prefs)
 
-    def pipeline_callbacks(self, token) -> PipelineCallbacks:
-        """GUI implementations of the pipeline hooks (run on the worker; prompts go to the GUI thread)."""
+    def pipeline_callbacks(self, token, parallel: bool = False) -> PipelineCallbacks:
+        """GUI implementations of the pipeline hooks (run on the worker; prompts go to the GUI thread).
+
+        ``parallel``: no live extraction plots, and the progress hook does not check the cancel
+        token (it runs on the parallel coordinator, which polls the token itself)."""
         from firehose_pyro.gui.dialogs import SkyMatchDialog
         show = self._shows()
+        model = self.extract_progress.model
 
         def box_rad_fix(box_rad):
             val, ok = self.bridge.call(QInputDialog.getDouble, self, "box_rad",
                                        f"Extraction box radius is {box_rad}; enter a value >= 1:", 5.0, 1.0, 100.0, 1)
             return val if ok else box_rad
+
+        def progress(frame, step, fraction):
+            model.update(frame, step, fraction)          # no Qt here: the panel polls the model
+            if not parallel and token is not None:
+                token.check()                            # serial: cancel also between extracted orders
 
         return PipelineCallbacks(
             status=lambda msg: token.check(),
@@ -1207,9 +1231,10 @@ class FirehoseWindow(QMainWindow):
             findobj_inter=self.findobj_inter_hook,      # aperture tool (ds9 + Qt profile dialog)
             tilts_chk=self.tilts_chk if show else None,
             extract_chk=self.extract_chk if show else None,
-            extract_plot=(lambda ev, p: self.bridge.call(self.extract_plot, ev, p)) if self.live_extract_plots
-            else None,
+            extract_plot=(lambda ev, p: self.bridge.call(self.extract_plot, ev, p))
+            if self.live_extract_plots and not parallel else None,
             box_rad_fix=box_rad_fix,
+            progress=progress,
         )
 
     def extract_plot(self, event: str, payload: dict) -> None:
@@ -1237,12 +1262,22 @@ class FirehoseWindow(QMainWindow):
         self.gui_prefs.apply_verbosity()
         fs, redux, raw, fitsname = self.fs, self.redux_dir(), self.raw_dir() or None, self.strct_path()
         self.say("Running pipeline" + str_time() + ".  Go get lunch, this will take a while...")
+        parallel = bool(prefs.parallel)
+        if parallel:
+            self.say(f"Parallel processing: {prefs.nworkers} frames at a time"
+                     + (f" on the Ray cluster at {prefs.ray_address}" if prefs.ray_address else " (local Ray)")
+                     + "; live extraction plots are off.")
 
         def work(token):
             from firehose_pyro.echelle.pipeline import FirePipe
-            pipe = FirePipe(fs, redux, rawdir=raw, prefs=prefs, callbacks=self.pipeline_callbacks(token),
-                            fitsname=fitsname)
-            return pipe.run(targets=runtargs)
+            pipe = FirePipe(fs, redux, rawdir=raw, prefs=prefs,
+                            callbacks=self.pipeline_callbacks(token, parallel=parallel), fitsname=fitsname)
+            if not parallel:
+                return pipe.run(targets=runtargs)
+            from firehose_pyro.echelle.parallel import run_pipeline
+            result = run_pipeline(pipe, targets=runtargs, cancel=lambda: token.cancelled)
+            token.check()                     # a cancelled parallel run ends as a cancelled job
+            return result
 
         def done(result, el):
             self.last_result = result
@@ -1252,7 +1287,13 @@ class FirehoseWindow(QMainWindow):
             self.say("DONE running pipeline" + str_time(el) + "!  How was lunch?")
             self.say("Consider saving firestrct to store information on created files (optional).")
 
-        self.run_job("fire_pipe", work, done, on_finish=self.populate_telluric_tree)
+        def finish():
+            self.extract_progress.stop()
+            self.populate_telluric_tree()
+
+        if not self.jobs.busy:                # (run_job refuses a second job; keep the running job's progress)
+            self.extract_progress.start(f"parallel (Ray), {prefs.nworkers} workers" if parallel else "serial")
+        self.run_job("fire_pipe", work, done, on_finish=finish)
 
     # ================================================================ telluric tab
     def on_rebuild_telluric_tree(self) -> None:

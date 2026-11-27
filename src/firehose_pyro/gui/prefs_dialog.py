@@ -27,6 +27,7 @@ Notes (IDL behaviour; see docs/GUI_MAP.md):
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 from PyQt6.QtCore import pyqtSignal
@@ -39,10 +40,11 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
 )
 
-from firehose_pyro.echelle.pipeline import PipelinePrefs
+from firehose_pyro.echelle.pipeline import PipelinePrefs, default_nworkers
 from firehose_pyro.gui.help_text import PREFS
 
 WPIX_OPTIONS = ["Silent", "Inspect Results (slow)", "Debug"]
@@ -53,6 +55,8 @@ SKY_RESET_OPTIONS = ["No", "Yes"]
 FIND_OPTIONS = ["Automated", "Inspect Results", "Interactive/User Fit", "Interpolation Table", "Reference Star"]
 EXT_OPTIONS = ["Optimal (Faint objs)", "Boxcar (Bright objs)"]
 EXTCHK_OPTIONS = ["Automated", "Inspect Results"]
+LIVEPLOTS_TIP = ("The IDL FIREHOSE plot windows: each order's spatial profile and Gaussian FWHM, FWHM vs order, and "
+                 "the optimal-extraction profile.")
 
 #: Advanced (port) options: (label, PipelinePrefs field(s), [(choice text, {field: value})], tooltip).
 #: Not in the IDL dialog (owner decision 2026-11-27, PUNCHLIST 45).
@@ -188,9 +192,8 @@ class PrefsDialog(QDialog):
             self.gsky.setChecked(bool(owner.base_prefs.save_global_sky))
             self.gsky.toggled.connect(lambda on: self._set_base(save_global_sky=bool(on)))
             lay.addWidget(self.gsky, lay.rowCount(), 0, 1, 3)
-            self.liveplots = QCheckBox("Show live extraction plots (profile, FWHM)")
-            self.liveplots.setToolTip("The IDL FIREHOSE plot windows: each order's spatial profile and Gaussian FWHM, "
-                                      "FWHM vs order, and the optimal-extraction profile")
+            self.liveplots = QCheckBox("Show live extraction plots (profile, FWHM; serial runs)")
+            self.liveplots.setToolTip(LIVEPLOTS_TIP)
             self.liveplots.setChecked(bool(getattr(owner, "live_extract_plots", True)))
             self.liveplots.toggled.connect(self._set_liveplots)
             lay.addWidget(self.liveplots, lay.rowCount(), 0, 1, 3)
@@ -201,7 +204,10 @@ class PrefsDialog(QDialog):
         self.clobber.toggled.connect(self._set_clobber)
         lay.addWidget(self.clobber, 1, 0)
 
+        self.parallel = None
+        self.nworkers = None
         if owner is not None:
+            self._parallel_frame(top)
             lay = _framed(top, "Advanced (not in IDL FIREHOSE)")
             for label, choices, tip in ADVANCED:
                 r = lay.rowCount()
@@ -241,6 +247,47 @@ class PrefsDialog(QDialog):
         if attr in ("arcverb", "findverb"):
             self.prefs.apply_verbosity()
         self.changed.emit()
+
+    def _parallel_frame(self, top: QVBoxLayout) -> None:
+        """"Parallel processing" (not in IDL; PUNCHLIST 38/F2): on/off and number of workers, in
+        ``owner.base_prefs`` (``parallel``, ``nworkers``)."""
+        from firehose_pyro.echelle.parallel import ray_available
+        lay = _framed(top, "Parallel processing (not in IDL FIREHOSE)")
+        have_ray = ray_available()
+        self.parallel = QCheckBox("Reduce frames in parallel (Ray)")
+        tip = ("Reduce several science frames (each with its tellurics) at once, as Ray tasks. Products are the same "
+               "as a serial run. Interactive checks and live plots need a serial run.")
+        if not have_ray:
+            tip += "  Ray is not installed (pip install 'firehose-pyro[ray]'): runs serially."
+        self.parallel.setToolTip(tip)
+        self.parallel.setChecked(bool(self.owner.base_prefs.parallel))
+        self.parallel.toggled.connect(self._set_parallel)
+        lay.addWidget(self.parallel, lay.rowCount(), 0, 1, 3)
+        r = lay.rowCount()
+        lay.addWidget(QLabel("Workers (frames at once)"), r, 0)
+        self.nworkers = QSpinBox()
+        self.nworkers.setRange(1, max(64, os.cpu_count() or 1))
+        self.nworkers.setValue(int(self.owner.base_prefs.nworkers))
+        self.nworkers.setToolTip(f"Default {default_nworkers()} (this computer has {os.cpu_count()} CPU cores)")
+        self.nworkers.valueChanged.connect(lambda v: self._set_base(nworkers=int(v)))
+        lay.addWidget(self.nworkers, r, 1)
+        if not have_ray:
+            lay.addWidget(QLabel("Ray not installed: runs serially"), lay.rowCount(), 0, 1, 3)
+        self._sync_parallel_widgets()
+
+    def _set_parallel(self, on: bool) -> None:
+        self._set_base(parallel=bool(on))
+        self._sync_parallel_widgets()
+
+    def _sync_parallel_widgets(self) -> None:
+        """Live plots are for serial runs only: disable that checkbox while parallel is on."""
+        on = bool(self.owner.base_prefs.parallel)
+        if self.nworkers is not None:
+            self.nworkers.setEnabled(on)
+        if self.liveplots is not None:
+            self.liveplots.setEnabled(not on)
+            self.liveplots.setToolTip(LIVEPLOTS_TIP + ("  Off while parallel processing is on (serial runs only)."
+                                                       if on else "  Serial runs only."))
 
     def _set_liveplots(self, on: bool) -> None:
         self.owner.live_extract_plots = bool(on)

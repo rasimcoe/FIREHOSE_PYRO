@@ -483,6 +483,40 @@ def test_run_pipeline_through_worker(win, monkeypatch):
     assert win.jobs.current is None or not win.jobs.busy
 
 
+def test_go_pipe_progress_panel_and_live_tree(win, monkeypatch, tmp_path):
+    """Serial run: progress events reach the Extract-tab panel; a finished frame refreshes the Telluric tree (F3)."""
+    import firehose_pyro.echelle.pipeline as P
+    refreshed = []
+
+    class FakePipe:
+        def __init__(self, fs, reduxdir, rawdir=None, prefs=None, callbacks=None, fitsname=None):
+            self.cb, self.prefs = callbacks, prefs
+
+        def run(self, targets=None, frames=None):
+            assert self.cb.extract_plot is not None             # serial: live plots stay available
+            for f in ("0001", "0002"):
+                self.cb.progress(f, P.PROGRESS_QUEUED, 0.0)
+            self.cb.progress("0001", P.PROGRESS_START, 0.0)
+            self.cb.progress("0001", "extraction order 3 of 21", 0.4)
+            time.sleep(0.3)                                    # > one 10 Hz panel tick
+            self.cb.progress("0001", "done", 1.0)
+            self.cb.progress("0002", "failed", 1.0)
+            time.sleep(0.3)
+            return P.PipelineResult()
+
+    monkeypatch.setattr(P, "FirePipe", FakePipe)
+    monkeypatch.setattr(win, "populate_telluric_tree", lambda: refreshed.append(1))
+    win.extract_progress.on_frame_finished = win.populate_telluric_tree
+    win.set_struct(_synthetic_fs())
+    win.w_spec_target.item(0).setSelected(True)
+    win.on_go_pipe()
+    assert _wait(lambda: "How was lunch?" in win.console.toPlainText(), 10)
+    panel = win.extract_progress
+    assert panel.overall.maximum() == 2 and panel.overall.value() == 2
+    assert "done 1" in panel.counts.text() and "failed 1" in panel.counts.text()
+    assert len(refreshed) >= 3 and not panel.timer.isActive()  # panel (frame done) + job done + job finished
+
+
 def test_phase4_hooks(win, monkeypatch):
     win.set_struct(_synthetic_fs())
     win.w_combine_targets.addItems(["QSO"])

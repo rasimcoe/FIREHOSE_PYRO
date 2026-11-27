@@ -115,10 +115,11 @@ in Qt the shortcuts live only on the menu actions (one key, one action).
 
 | IDL | Qt | Handler | Status |
 |---|---|---|---|
-| Run Pipeline (`go_pipe`, 350×150) | `QPushButton` 350×150 | `on_go_pipe` → `echelle.pipeline.FirePipe(...).run(targets)` (worker), prefs from `GuiPrefs.to_pipeline_prefs(base_prefs)`; nothing selected → "Reducing ALL objects.  Proceed?" | wired |
+| Run Pipeline (`go_pipe`, 350×150) | `QPushButton` 350×150 | `on_go_pipe` → `echelle.pipeline.FirePipe(...).run(targets)` (worker), prefs from `GuiPrefs.to_pipeline_prefs(base_prefs)`; nothing selected → "Reducing ALL objects.  Proceed?". With Preferences ▸ Parallel processing on: `echelle.parallel.run_pipeline` (Ray tasks; the job is still named `fire_pipe`, so the sleep guard and Cancel work the same) | wired |
 | Reduce ONLY these objects `WIDGET_LIST(/multiple, 50×8)` | `QListWidget` | `refresh_targets` (`target_list`: objects by `obj_id >= 0`, sorted by id) | wired |
 | Preferences (`fire_pipe_preferences`) | `QPushButton` | `on_fire_pipe_preferences` → `PrefsDialog` | wired |
 | (IDL `if (0)` block: Interactive/Clobber/Boxcar/Verbose/Make Plots buttons) | not built (dead code in IDL) | | — |
+| (new) "Extraction progress" panel below Preferences | `gui/progress_panel.py` `ExtractProgressPanel` (`extract_progress`): overall `QProgressBar` "k of N frames finished" + "done · skipped · failed · running" counts; one row per running frame: frame number, current step (wavelength calibration, slit tilts, sky model, object finding, extraction order k of n, `telluric NNNN: ...`) and a small bar | fed by `PipelineCallbacks.progress` → thread-safe `ProgressModel`; a 10 Hz GUI timer redraws only on change (no Qt calls from worker threads). Serial and parallel runs. A finished frame refreshes the Telluric tree (PUNCHLIST F3) | wired (not in IDL) |
 
 Pipeline callbacks (`FirehoseWindow.pipeline_callbacks`):
 
@@ -132,6 +133,13 @@ Pipeline callbacks (`FirehoseWindow.pipeline_callbacks`):
 | `tilts_chk` (slit-tilt Inspect/Debug) | `FirehoseWindow.tilts_chk` → `Display.tilts_chk` ("traces" stage: rectified order, line fits) + Continue / "Stop showing these"; only with ds9 | wired |
 | `extract_chk` (new; `chkext`) | `FirehoseWindow.extract_chk` → `Display.extract_chk` (frames 1/2) + Continue / "Stop showing these"; only with ds9 | wired |
 | `box_rad_fix` | `QInputDialog.getDouble` on the GUI thread | wired |
+| `extract_plot` (live plots, F1) | `FirehoseWindow.extract_plot` via `GuiBridge`; `None` in parallel runs | wired |
+| `progress` (new) | `ProgressModel.update` (no Qt); serial runs also check the cancel token here, i.e. between extracted orders | wired |
+
+Parallel runs (`pipeline_callbacks(token, parallel=True)`): the Ray workers get no GUI callbacks;
+their progress/status/siren events are forwarded by the coordinator (on the job thread) to
+`progress` and to the log pane. Interactive checks (tilt/extraction inspection, interactive object
+finding) make the run fall back to serial, with a message.
 
 ## Preferences dialog (`fire_pipe_setprefs`)
 
@@ -151,7 +159,8 @@ Non-modal, changes apply immediately (as the IDL `COMMON share` variables), "Exi
 | (`extverb`, no widget in IDL) | port adds Spectral Extraction ▸ "User interaction": Automated / Inspect Results | `chkext` 0/1 |
 | "?" buttons (`x_helpwidg`) | non-modal `QMessageBox`, IDL text | |
 | Exit Prefs (`quit_prefs`) | closes | |
-| (new) "Show live extraction plots" in Spectral Extraction | `FirehoseWindow.live_extract_plots` (on) → `gui/extract_plots.py` window | IDL's `fire_echextobj`/`fire_gprofile` plot windows (PUNCHLIST F1) |
+| (new) "Show live extraction plots (profile, FWHM; serial runs)" in Spectral Extraction | `FirehoseWindow.live_extract_plots` (on) → `gui/extract_plots.py` window; disabled (tooltip says why) while parallel processing is on | IDL's `fire_echextobj`/`fire_gprofile` plot windows (PUNCHLIST F1) |
+| (new) "Parallel processing (not in IDL FIREHOSE)" frame: "Reduce frames in parallel (Ray)" checkbox + "Workers (frames at once)" spin box | `PipelinePrefs.parallel` (off), `nworkers` (default min(6, CPUs)); the spin box is enabled only when parallel is on; without Ray a note says the run will be serial | PUNCHLIST 38/F2 |
 | (new) "Save global sky model" in Spectral Extraction | `PipelinePrefs.save_global_sky` (off) | not in IDL (PUNCHLIST 36) |
 | (new) "Advanced (not in IDL FIREHOSE)" frame | IDL-bug fixes, archive shift, tweak level, row cuts, illumination flat, OH/ThAr, USE flag, order-11 offset, heliocentric mode, gain → `PipelinePrefs` | not in IDL (PUNCHLIST 45); `--idl2019` preselects the 2019 values |
 
@@ -164,7 +173,7 @@ the IDL fields on top.
 | IDL | Qt | Handler | Status |
 |---|---|---|---|
 | Correct Tellurics (`go_sensfunc`, 350×100) | `QPushButton` 350×100 | `on_go_sensfunc` → lazy `firehose_pyro.telluric.fire_telluric` (or `run_telluric`) | wired |
-| Choose targets to calibrate tellurics `WIDGET_TREE(ysize=140)` | `QTreeWidget` (height 140): object folders, `Obj_NNNN.fits` leaves | `populate_telluric_tree` / `extracted_tree` | wired |
+| Choose targets to calibrate tellurics `WIDGET_TREE(ysize=140)` | `QTreeWidget` (height 140): object folders, `Obj_NNNN.fits` leaves | `populate_telluric_tree` / `extracted_tree`; also rebuilt (selection kept) each time a frame finishes during a pipeline run (PUNCHLIST F3) | wired |
 | double-click on a leaf (`telluric_leaf`, `ev.clicks EQ 2`) | `itemDoubleClicked` | `on_telluric_leaf` → `on_go_sensfunc` | wired (IDL passed undefined `clobber`/`quick`/`rawpath` here; the checkbox values are used) |
 | right-click on a leaf (new) | context menu "View spectrum" / "Correct Tellurics" | `on_telluric_menu` → `view_objstr` (the `Obj_####.fits`, all orders, with its `Tel_*_tellspec.fits` overlaid when `tellspec_for` finds it) | wired |
 | Reset Telluric Correction (`xtell_clobber`) / Quick (`xtell_quick`) | `QCheckBox` (IDL tooltips) | `clobber=` / `quick=` | wired |
