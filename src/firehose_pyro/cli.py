@@ -9,6 +9,9 @@ Equivalent to pressing "Run pipeline" in the IDL GUI's Spectra tab, with the pre
 ``fire_pipe_setprefs`` given as options or in a TOML file (``--prefs``; keys are the
 :class:`~firehose_pyro.echelle.pipeline.PipelinePrefs` fields, top level or a ``[pipeline]``
 table). Order of precedence: defaults < ``--idl2019`` < ``--prefs`` < explicit options.
+
+``--parallel`` reduces the science frames as Ray tasks (``--workers N`` at once; ``--ray-address
+auto`` joins a running Ray cluster, e.g. under Slurm: docs/SLURM.md); without Ray it runs serially.
 """
 from __future__ import annotations
 
@@ -43,6 +46,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-match-skies", action="store_true",
                    help="with --sep-sky, match unmatched exposures to the nearest SKY frame in time")
     p.add_argument("--save-global-sky", action="store_true", help="also write Final/gsky####.fits.gz")
+    p.add_argument("--parallel", action="store_true",
+                   help="reduce science frames in parallel with Ray (pip install 'firehose-pyro[ray]')")
+    p.add_argument("--workers", type=int, metavar="N",
+                   help="frames reduced at once with --parallel (default min(6, number of CPUs))")
+    p.add_argument("--ray-address", metavar="ADDR",
+                   help="with --parallel: join a running Ray cluster ('auto', e.g. under Slurm; default: start "
+                        "a local Ray)")
     p.add_argument("--save-struct", help="write the updated FireStruct here after the run")
     p.add_argument("--log", help="also write the log to this file")
     p.add_argument("-q", "--quiet", action="store_true", help="warnings and errors only")
@@ -93,6 +103,15 @@ def main(argv: list[str] | None = None) -> int:
         over["save_global_sky"] = True
     if args.debug:
         over["raise_errors"] = True
+    if args.parallel:
+        over["parallel"] = True
+    if args.workers is not None:
+        if args.workers < 1:
+            log.error("--workers must be at least 1")
+            return 2
+        over["nworkers"] = args.workers
+    if args.ray_address:
+        over["ray_address"] = args.ray_address
     prefs = prefs.replace(**over)
 
     fs = read_firestrct(args.firestrct)
@@ -117,7 +136,14 @@ def main(argv: list[str] | None = None) -> int:
         for need in calibration_sets(pipe, indices):
             for m in need.missing(need_illum=prefs.apply_illumflat or prefs.apply_illumflat_telluric):
                 log.warning("missing calibration %s (run with --calibrate to build it)", m)
-    result = pipe.run(targets=args.targets, frames=args.frames)
+    if prefs.parallel:
+        from firehose_pyro.echelle.parallel import run_pipeline, shutdown_ray
+        try:
+            result = run_pipeline(pipe, targets=args.targets, frames=args.frames)
+        finally:
+            shutdown_ray()
+    else:
+        result = pipe.run(targets=args.targets, frames=args.frames)
     print(result.summary())
     if args.save_struct:
         fs.write(args.save_struct)

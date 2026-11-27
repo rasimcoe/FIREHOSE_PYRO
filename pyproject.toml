@@ -27,6 +27,7 @@ firehose-view = "firehose_pyro.gui.spec_viewer:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+ray = ["ray[default]>=2.44"]     # parallel reduction (PipelinePrefs.parallel; docs/RUNNING.md)
 
 [project.urls]
 Legacy = "https://github.com/rasimcoe/FIREHOSE"
