@@ -233,6 +233,8 @@ class PipelineCallbacks:
       residual ``resid = (sciimg - skyimage - objimage) * sqrt(modelivar) * (ordermask > 0)``
       (IDL showed them at -50..200 and -6..6). As in IDL, not for the boxcar-with-profile branch
       (its ``CHK`` is commented out) nor for tellurics.
+    * ``extract_plot(event, payload)``: live extraction plots (``fire_echextobj(plot=...)``; the
+      IDL profile/FWHM plot windows, PUNCHLIST F1), for science frames and tellurics.
     """
     status: Callable[[str], None] | None = None
     siren: Callable[[str], None] | None = None
@@ -243,6 +245,7 @@ class PipelineCallbacks:
     box_rad_fix: Callable | None = None
     extract_progress: Callable[[str], None] | None = None
     extract_chk: Callable | None = None
+    extract_plot: Callable[[str, dict], None] | None = None
 
 
 class SkipExposure(Exception):
@@ -711,7 +714,7 @@ class FirePipe:
 
         # ---- extraction
         kw = dict(helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
-                  progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs)
+                  progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs, plot=self.cb.extract_plot)
         chk_ext = bool(p.chkext) and self.cb.extract_chk is not None
         if p.bright:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
@@ -852,7 +855,8 @@ class FirePipe:
             raise SkipExposure(f"fire_findobj failed for telluric {telfile}")
         ext = X.fire_echextobj(sci.flux, sci.ivar, sci.hdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
                                std=True, helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
-                               progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs)
+                               progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs,
+                               plot=self.cb.extract_plot)
         X.write_obj(ext, objstrfil)
         res.products["final"] = X.write_final(ext, outfil)
         self.tellsdone.append(telfile)

@@ -198,3 +198,29 @@ def test_helio_idl_mode_matches_header():
     print("helio |astropy - IDL| idl-mode", worst_idl, "correct-mode", worst_corr)
     assert worst_idl < 0.01
     assert worst_corr < 0.13
+
+
+@needs_bundle
+def test_live_plot_hook_events():
+    """F1: the plot hook gets one 'profile' per order with S/N, one 'fwhm', and never changes the result."""
+    fin = ex.read_final(REDUX / "Final" / "f1026.fits.gz")
+    wave = np.power(np.float32(10), fits.getdata(REDUX / "Arcs" / "ArcImg1028.fits.gz").astype(np.float32))
+    ts = tuple(tracesets_from_table(fits.getdata(REDUX / "Flat" / "Orders_3010.fits", 1)))
+    obj = ex.objstr_for_extraction(ex.read_objstr(REDUX / "Object" / "Obj_1026.fits"), aper=(20, 20))
+    hdr = fin["header"].copy()
+    helio = float(hdr.pop("HELIO"))
+    events = []
+
+    def hook(ev, p):
+        events.append((ev, p))
+        if len(events) == 3:
+            raise RuntimeError("a broken plot hook must not stop the extraction")
+    res = ex.fire_echextobj(fin["sciimg"], fin["sciivar"], hdr, fin["skyimage"], fin["piximg"], wave, ts, obj,
+                            std=True, helio_kms=helio, progress=lambda m: None, plot=hook)
+    prof = [p for e, p in events if e == "profile"]
+    fw = [p for e, p in events if e == "fwhm"]
+    assert len(prof) >= 15 and len(fw) == 1
+    assert {"xx", "yy", "xbin", "ybin", "gfit", "fwhm_arcsec", "order"} <= set(prof[0])
+    assert np.allclose(fw[0]["fwhm"], res.ordr_fwhm[:, 0]) and fw[0]["measured"] == pytest.approx(res.ave_fwhm)
+    ref = _run("1026", fix_idl_bugs=True)[0]
+    np.testing.assert_array_equal(res.objstr["FX"], ref.objstr["FX"])

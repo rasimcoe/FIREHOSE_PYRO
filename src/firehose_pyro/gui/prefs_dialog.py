@@ -180,6 +180,7 @@ class PrefsDialog(QDialog):
         self.extchk.setToolTip("Show the sky-subtracted and residual images in ds9 after each science extraction "
                                "(fire_echextobj CHK; no widget in IDL)")
         self.gsky = None
+        self.liveplots = None
         self.advanced: dict[str, QComboBox] = {}
         if owner is not None:
             self.gsky = QCheckBox("Save global sky model (Final/gsky####.fits.gz)")
@@ -187,6 +188,12 @@ class PrefsDialog(QDialog):
             self.gsky.setChecked(bool(owner.base_prefs.save_global_sky))
             self.gsky.toggled.connect(lambda on: self._set_base(save_global_sky=bool(on)))
             lay.addWidget(self.gsky, lay.rowCount(), 0, 1, 3)
+            self.liveplots = QCheckBox("Show live extraction plots (profile, FWHM)")
+            self.liveplots.setToolTip("The IDL FIREHOSE plot windows: each order's spatial profile and Gaussian FWHM, "
+                                      "FWHM vs order, and the optimal-extraction profile")
+            self.liveplots.setChecked(bool(getattr(owner, "live_extract_plots", True)))
+            self.liveplots.toggled.connect(self._set_liveplots)
+            lay.addWidget(self.liveplots, lay.rowCount(), 0, 1, 3)
         lay = _framed(top, "Overwrite existing extractions (slow)?")
         self.clobber = QCheckBox("Clobber")
         self.clobber.setToolTip("Delete files.")
@@ -233,6 +240,10 @@ class PrefsDialog(QDialog):
         setattr(self.prefs, attr, int(index))
         if attr in ("arcverb", "findverb"):
             self.prefs.apply_verbosity()
+        self.changed.emit()
+
+    def _set_liveplots(self, on: bool) -> None:
+        self.owner.live_extract_plots = bool(on)
         self.changed.emit()
 
     def _set_base(self, **kw) -> None:

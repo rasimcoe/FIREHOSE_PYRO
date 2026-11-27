@@ -216,6 +216,8 @@ class FirehoseWindow(QMainWindow):
                                                              fix_idl_bugs=self.base_prefs.fix_idl_bugs)
         self.spectrum_viewer_hook: Callable | None = default_spectrum_viewer   # gui/spec_viewer.py
         self.spectrum_windows: list = []
+        self.live_extract_plots = True          # Preferences > Spectral Extraction (PUNCHLIST F1)
+        self.extract_plot_window = None
         self.pick_spectrum_file: Callable[[str], str] | None = None   # tests replace the file dialog
         # interactive apertures (xatv_xy) and slit-edge editing (fire_traceorders /INTER): ds9 + Qt dialogs
         self.findobj_inter_hook: Callable | None = self.findobj_inter
@@ -1205,8 +1207,17 @@ class FirehoseWindow(QMainWindow):
             findobj_inter=self.findobj_inter_hook,      # aperture tool (ds9 + Qt profile dialog)
             tilts_chk=self.tilts_chk if show else None,
             extract_chk=self.extract_chk if show else None,
+            extract_plot=(lambda ev, p: self.bridge.call(self.extract_plot, ev, p)) if self.live_extract_plots
+            else None,
             box_rad_fix=box_rad_fix,
         )
+
+    def extract_plot(self, event: str, payload: dict) -> None:
+        """Live extraction plots (GUI thread; PUNCHLIST F1): one window, updated order by order."""
+        if self.extract_plot_window is None:
+            from firehose_pyro.gui.extract_plots import ExtractPlotWindow
+            self.extract_plot_window = ExtractPlotWindow()
+        self.extract_plot_window.handle(event, payload)
 
     def on_go_pipe(self) -> None:
         if not self._require_fs("run pipeline"):

@@ -601,3 +601,31 @@ def test_phase_hooks_resolve_real_packages():
     from firehose_pyro.gui.main_window import phase_hook
     assert phase_hook("telluric", ("fire_telluric", "run_telluric")) is not None
     assert phase_hook("combine", ("fire_guicombine", "combine_targets")) is not None
+
+
+def test_extract_plot_window_and_wiring(app, win):
+    import numpy as np
+
+    from firehose_pyro.gui.extract_plots import ExtractPlotWindow
+    w = ExtractPlotWindow()
+    xb = np.linspace(-0.25, 0.25, 50)
+    g = 0.1 * np.exp(-0.5 * (xb / 0.04) ** 2)
+    for order in (31, 30, 29):
+        w.handle("profile", dict(order=order, xx=xb, yy=g, xbin=xb, ybin=g, gfit=g, fwhm_arcsec=1.1, s2n=12.0))
+    assert sorted(w.fwhm_pts) == [29, 30, 31] and "Order 29" in w.ax_prof.get_title()
+    w.handle("fwhm", dict(orders=31 - np.arange(21), fwhm=np.full(21, 0.2), s2n=np.full(21, 10.0), measured=0.2,
+                          used=0.2, good=np.arange(21)))
+    assert len(w.fwhm_pts) == 21
+    x = np.linspace(-20, 20, 400)
+    w.handle("objprofile", dict(order=25, x=x, data=np.exp(-0.5 * (x / 4) ** 2), x_model=x,
+                                model=np.exp(-0.5 * (x / 4) ** 2)))
+    assert "Order 25" in w.ax_obj.get_title() and w.events == 5
+    w.close()
+    # main window: hook present by default, absent when switched off in Preferences
+    assert win.pipeline_callbacks(None).extract_plot is not None
+    d = PrefsDialog(win.gui_prefs, owner=win)
+    d.liveplots.setChecked(False)
+    assert win.live_extract_plots is False and win.pipeline_callbacks(None).extract_plot is None
+    win.extract_plot("profile", dict(order=31, xx=xb, yy=g, xbin=xb, ybin=g, gfit=g, fwhm_arcsec=1.0))
+    assert win.extract_plot_window is not None
+    win.extract_plot_window.close()

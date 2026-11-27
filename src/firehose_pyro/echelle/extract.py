@@ -70,6 +70,7 @@ from __future__ import annotations
 import gzip
 import logging
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -536,8 +537,13 @@ class ExtractResult:
                 self.outmask, self.prof_img]
 
 
-def _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg, objrow, qq, sn_box_rad, lslite=3):
-    """S/N^2 and profile FWHM (slit fraction) of one object on one order (the pre-pass of fire_echextobj)."""
+def _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg, objrow, qq, sn_box_rad, lslite=3,
+                 detail: dict | None = None):
+    """S/N^2 and profile FWHM (slit fraction) of one object on one order (the pre-pass of fire_echextobj).
+
+    ``detail``: if a dict, it is filled with what IDL plotted here (``fire_echextobj.pro`` ~l.457):
+    a subsample of the normalised profile points (``xx``, ``yy``, \\|xx\\| < 0.25, \\|yy\\| < 0.8),
+    the binned median (``xbin``, ``ybin``) and the Gaussian fit (``gfit``)."""
     ny, nx = sciimg.shape
     objcen = np.asarray(objrow["TRACE"][:ny], dtype=F32)
     left = np.maximum(objcen - F32(sn_box_rad), (rnd_edg[0][:, qq] + lslite).astype(F32))
@@ -579,14 +585,48 @@ def _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg, 
         if np.count_nonzero(d < F32(0.5) / F32(50.0)) > 10:
             ybin[ib] = idl_median(yy[d < F32(1.0) / F32(50.0)])
     c = gaussfit3(xbin.astype(np.float64), ybin.astype(np.float64), estimates=[0.5, 0.0, 0.1])
+    if detail is not None:
+        use = np.flatnonzero((np.abs(xx) < 0.25) & (np.abs(yy) < 0.8))
+        if use.size > 4000:                       # plotting only: an even subsample
+            use = use[np.linspace(0, use.size - 1, 4000).astype(np.int64)]
+        xb = xbin.astype(np.float64)
+        gfit = c[0] * np.exp(-0.5 * ((xb - c[1]) / c[2]) ** 2) if c[2] != 0 else np.zeros_like(xb)
+        detail.update(xx=xx[use].astype(np.float64), yy=yy[use].astype(np.float64), xbin=xb,
+                      ybin=ybin.astype(np.float64), gfit=gfit)
     return med_sn2, float(F32(c[2]) * F32(2.35))
+
+
+def _object_profile_points(img, sky, profile, mask, trace, sl, npts: int = 4000) -> dict | None:
+    """Data vs model spatial profile of an optimal extraction (what ``fire_gprofile`` plotted):
+    per row, flux ``f = sum(d p) / sum(p^2)``; points ``(col - trace, d / f)`` and the model
+    ``(col - trace, p)`` for rows with a well-measured flux. For plotting only."""
+    d = ((img - sky) * mask)[:, sl].astype(np.float64)
+    p = (profile * mask)[:, sl].astype(np.float64)
+    den = (p * p).sum(axis=1)
+    f = np.where(den > 0, (d * p).sum(axis=1) / np.where(den > 0, den, 1), 0.0)
+    good = np.flatnonzero(f > 0)
+    if good.size < 10:
+        return None
+    good = good[f[good] > np.percentile(f[good], 25)]   # skip the faintest rows
+    cols = np.arange(sl.start, sl.stop, dtype=np.float64)
+    xrel = cols[None, :] - np.asarray(trace, dtype=np.float64)[good, None]
+    yd = d[good] / f[good, None]
+    pm = p[good]
+    keep = (pm > 0) | (np.abs(yd) > 0)
+    xr, yd, pm = xrel[keep], yd[keep], pm[keep]
+    if xr.size > npts:
+        idx = np.linspace(0, xr.size - 1, npts).astype(np.int64)
+        xr, yd, pm = xr[idx], yd[idx], pm[idx]
+    order = np.argsort(xr)
+    return {"x": xr, "data": yd, "x_model": xr[order], "model": pm[order]}
 
 
 def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slits, objstr: np.ndarray,
                    std: bool = False, box_rad=None, helio_corr: bool = True, helio_kms: float | None = None,
                    helio_mode: str = "correct",
                    ave_fwhm: float | None = None, archive_shift="auto", orders=None,
-                   profile_input=None, progress=None, fix_idl_bugs: bool = True) -> ExtractResult:
+                   profile_input=None, progress=None, fix_idl_bugs: bool = True,
+                   plot: Callable[[str, dict], None] | None = None) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -600,8 +640,21 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     ``fire_findobj`` profile fit), passed to ``fire_localskysub``.
     ``fix_idl_bugs`` (default True): the four extraction bugs of the module docstring are fixed;
     False reproduces IDL. Inputs are not modified.
+    ``plot(event, payload)``: optional live-plot hook (the IDL plot windows; PUNCHLIST F1).
+    Events: ``'profile'`` per order in the S/N pre-pass (``order``, ``fwhm_arcsec``, ``xx``, ``yy``,
+    ``xbin``, ``ybin``, ``gfit``), ``'fwhm'`` after it (``orders``, ``fwhm``, ``s2n``, ``measured``,
+    all FWHM in slit fraction), and ``'objprofile'`` per optimally extracted order (``order``,
+    ``x``, ``data``, ``x_model``, ``model``). Errors in the hook are logged and ignored.
     """
     say = progress or (lambda msg: log.info(msg))
+
+    def emit(event, payload):
+        if plot is None:
+            return
+        try:
+            plot(event, payload)
+        except Exception:                 # noqa: BLE001 - a plotting problem must never stop a reduction
+            log.debug("extraction plot hook failed (%s)", event, exc_info=True)
     sciimg = np.asarray(sciimg, dtype=F32)
     sciivar = np.asarray(sciivar, dtype=F32)
     skyimage = np.array(skyimage, dtype=F32, copy=True)
@@ -662,18 +715,25 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
             sci1 = row_of(iobj, qq)
             objstr["OBJID"][sci1] = iobj + 1
             objstr["SLITID"][sci1] = 31 - qq
+            detail = {} if plot is not None else None
             med, fw = _sn_and_fwhm(sciimg, skyimage, var, sciivar, waveimg, omask, ximg, rnd_edg,
-                                   ObjRow(objstr, sci1), qq, sn_box_rad[qq], lslite)
+                                   ObjRow(objstr, sci1), qq, sn_box_rad[qq], lslite, detail=detail)
             if med is None:
                 ordr_s2n[qq, iobj] = med_prev
                 continue
             med_prev = med
             ordr_s2n[qq, iobj] = med
             ordr_fwhm[qq, iobj] = fw
+            if detail:
+                emit("profile", dict(detail, order=31 - qq, object=alpha[iobj], fwhm=fw,
+                                     fwhm_arcsec=fw * 6.0, s2n=float(np.sqrt(max(med, 0.0)))))
     gd = np.flatnonzero(ordr_s2n[:, 0] > 3.0)
     measured = float(idl_median(ordr_fwhm[gd, 0])) if gd.size > 3 else 0.7 / 6.0
     ave = measured if ave_fwhm is None else float(ave_fwhm)
     say(f"fire_echextobj: mean profile FWHM = {measured:.5f} of the slit (used {ave:.5f})")
+    emit("fwhm", dict(orders=31 - np.arange(NORD), fwhm=ordr_fwhm[:, 0].astype(np.float64),
+                      s2n=np.sqrt(np.maximum(ordr_s2n[:, 0], 0)).astype(np.float64), measured=measured, used=ave,
+                      good=gd))
     objstr["FWHM"][:] = (F32(ave) * SLITWIDTH_PIX[objstr["ORDER"]]).astype(F32)
 
     s2n_bar = ordr_s2n.sum(axis=0)
@@ -729,6 +789,10 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                     prof_img = pstruct.profile.copy()
                 spec = x_extobjopt(timg - tsky, tarc, tvar, tsky, tprof, crval[qq], readno=rdnoise,
                                    prof_lim=prof_lim)
+                if plot is not None:
+                    pts = _object_profile_points(sciimg, skyimage, pstruct.profile, tmf, trc, sl)
+                    if pts is not None:
+                        emit("objprofile", dict(pts, order=31 - qq, object=alpha[iobj]))
             else:
                 tvar = var[:, sl].copy()
                 tvar[tarc == 0.0] = -1.0
