@@ -120,6 +120,18 @@ def test_temporary_hack_forces_thar(env):
     assert res.by_status("done")[0].frame == "0030"
 
 
+def test_stale_thar_names_rederived_for_oh(env):
+    """A struct saved after a ThAr run (ARCIMGFITS = the arc's name) reduced again with OH: each frame
+    must get its own ArcImg, not overwrite the shared ThAr one (owner's J0910 run, 2026-11-27)."""
+    stale = dict(arcfits="Arcs/Arc0010.fits", arcimgfits="Arcs/ArcImg0010.fits.gz")
+    custom = dict(arcimgfits="Arcs/MyArc.fits.gz")
+    fs, pipe = _pipe(env, [_sci(30, oh=1, **stale), _sci(31, oh=1, **stale), _sci(32, oh=1, **custom)])
+    pipe.run()
+    assert fs[0].arcimgfits == "Arcs/ArcImg0030.fits.gz" and fs[1].arcimgfits == "Arcs/ArcImg0031.fits.gz"
+    assert fs[2].arcimgfits == "Arcs/MyArc.fits.gz"                     # hand-set names are kept
+    assert ("0030", "OH", None) in env.calls["arc"] and ("0031", "OH", None) in env.calls["arc"]
+
+
 def test_oh_from_struct(env):
     fs, pipe = _pipe(env, [_sci(30, oh=1), _sci(31, oh=0)], oh_from_struct=True)
     pipe.run()

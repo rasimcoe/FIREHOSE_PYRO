@@ -590,6 +590,7 @@ class FirePipe:
             wcfiles = [scifil]
         else:
             wcfiles = [self.raw(rec, a) for a in rec.get("arcs")]
+        self._reset_stale_arc_names(rec, oh)
         wcfits = self.product(rec.get("arcfits", oh=oh, thar=not oh))
         wcimg = self.product(rec.get("arcimgfits", oh=oh, thar=not oh))
         if not wcfiles:
@@ -740,6 +741,23 @@ class FirePipe:
         res.products["final"] = X.write_final(ext, outfil)
         self.status("    ...done extracting object")
         return res
+
+    @staticmethod
+    def _reset_stale_arc_names(rec: FireRecord, oh: bool) -> None:
+        """Product names stored in the struct are reused as-is (IDL ``fire_get``). If ``ARCFITS``/
+        ``ARCIMGFITS`` still hold the names derived for the *other* calibration mode (e.g. a struct
+        saved after a ThAr run, reduced again with OH), re-derive them; otherwise every OH frame
+        of a target would write its wavelength image over the same ThAr ``ArcImg`` file. Names set
+        by hand (matching neither mode) are kept."""
+        for name in ("arcfits", "arcimgfits"):
+            stored = str(getattr(rec, name, "") or "").strip()
+            if not stored:
+                continue
+            other = rec._derived_filename(name, "", std=0, oh=not oh, thar=oh, onearc=False)
+            if isinstance(other, str) and os.path.basename(stored) == os.path.basename(other):
+                setattr(rec, name, "")
+                log.info("fire_pipe: %s %s was derived for %s calibration; re-deriving for %s",
+                         name.upper(), stored, "ThAr" if oh else "OH", "OH" if oh else "ThAr")
 
     def _run_arc(self, job: C.ArcJob, slits, omask_fsr, wcimg: Path, wcfits: Path | None, objname: str) -> None:
         """``fire_arc2`` (+ ``fire_thar_tweak``) via :func:`calibrate.run_arc`; products renamed to the struct names."""

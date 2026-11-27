@@ -25,9 +25,11 @@ Deviation: IDL bug fixed by default (owner decision 2026-11-27, PUNCHLIST 28d):
 * ``bspline_longslit`` multiplies its data mask by ``inmask[isub]`` although the
   data passed are only the good pixels sorted by wavelength; IDL truncates the
   product to the shorter array, so the "object" mask lands on unrelated pixels.
-  It affects only the first fit of each ``long_skyoptimal`` round.
-  ``fix_inmask=True`` (default) takes the mask at the same good, sorted pixels as
-  the data; ``False`` (``--idl2019``, golden tests) reproduces IDL.
+  ``fix_inmask=True`` (default) applies no object mask in this joint sky + object fit;
+  ``False`` (``--idl2019``, golden tests) reproduces IDL. (A first "fix" that aligned the
+  mask removed the object pixels from the fit meant to measure the object and emptied whole
+  orders in the owner's 2026-11-27 run; IDL's misaligned mask is equivalent to no mask:
+  same valid pixels, fluxes within 0.1% on 2046.)
 
 IDL quirks reproduced (all flagged in the stage report):
 
@@ -145,8 +147,12 @@ def long_skyoptimal(wave, data, ivar, oprof, sortpix, sigrej, npoly, spatial, fu
     good = good[np.argsort(wave[good], kind="stable")]
     ngood = good.size
     relative = np.flatnonzero(relative_mask[good])
-    if fix_inmask and inmask is not None:
-        inmask = np.asarray(inmask)[good]          # aligned with wave[good], data[good]
+    if fix_inmask:
+        # The object-aperture mask must not enter this joint sky + object fit: aligned correctly it
+        # removes the object pixels, leaves the object terms unconstrained and the rejection then
+        # empties whole orders (2026-11-27). IDL's misaligned mask hit unrelated pixels, which is
+        # equivalent to no mask (2046 orders 21/13/12: same valid pixels, fluxes within 0.1%).
+        inmask = None
 
     r1 = bspline_longslit(wave[good], data[good], ivar[good], basis[good], fullbkpt=fullbkpt, maxiter=maxiter,
                           upper=sigrej, lower=sigrej, inmask=inmask, relative=relative, groupbadpix=True, maxrej=5)

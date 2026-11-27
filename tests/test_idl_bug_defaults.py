@@ -71,8 +71,10 @@ def test_extobjbox_end_pixel_weights():
     assert np.median(a.var[good] / b.var[good]) < 1.0
 
 
-# ------------------------------------------------------------------ 28d: local-sky object mask alignment
-def test_skyoptimal_inmask_aligned(monkeypatch):
+# ------------------------------------------------------------------ 28d: local-sky object mask
+def test_skyoptimal_no_object_mask_in_joint_fit(monkeypatch):
+    """Fixed default: no object mask in the joint sky+object fit (an aligned mask removes the object pixels
+    and leaves the object terms unconstrained -- owner's J0910 run lost whole orders, 2026-11-27)."""
     seen = []
 
     def spy(x, y, ivar, basis, inmask=None, **kw):
@@ -88,9 +90,7 @@ def test_skyoptimal_inmask_aligned(monkeypatch):
     inmask[10:15] = False                                 # object pixels (input order)
     args = (wave, np.ones(n), ivar, np.ones((n, 1)), np.arange(n), 3.0, 1, None, np.linspace(0, 10, 8))
     localsky.long_skyoptimal(*args, inmask=inmask)
-    good = np.arange(n)[ivar > 0]
-    good = good[np.argsort(wave[good], kind="stable")]
-    np.testing.assert_array_equal(seen[0], inmask[good])   # aligned with wave[good]
+    assert seen[0] is None                                 # fixed: mask not applied
     seen.clear()
     localsky.long_skyoptimal(*args, inmask=inmask, fix_inmask=False)
     np.testing.assert_array_equal(seen[0], inmask)          # IDL: the full-length (truncated) mask
