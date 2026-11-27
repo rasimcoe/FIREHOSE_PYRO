@@ -24,8 +24,8 @@ laptop ──ssh──> login (head) node ──sbatch──> Slurm ──> comp
   or `ray start` there; login nodes are shared and limited. Everything heavy, including Ray, starts
   *inside* the batch job on the compute nodes Slurm assigns; Ray lives only for the job's duration
   and is gone when the job ends.
-- **No GUI on the cluster.** Use the headless `firehose-run` there. The interactive steps (tracing
-  and flats checks, telluric panels, combining, the spectrum viewer) stay on the laptop.
+- **The GUI runs on a compute node, not the login node:** use Engaging's browser desktop (below),
+  which is itself a session on a compute node. Batch jobs use the headless `firehose-run`.
 - **Shared storage connects the two.** Raw data and `redux/` must be on a file system the compute
   nodes mount (your cluster's home/project/scratch areas); the batch job reads and writes there, and
   you copy `redux/` back to the laptop afterwards.
@@ -39,7 +39,28 @@ laptop ──ssh──> login (head) node ──sbatch──> Slurm ──> comp
   `srun --pty bash`) and run `firehose-run --parallel --workers <cpus>` by hand, as in the
   single-node script.
 
-## Typical workflow (laptop + Engaging)
+## Recommended workflow on Engaging: the browser desktop (owner, 2026-11-27)
+
+Engaging offers a graphical desktop in the web browser that runs on an Engaging compute node. Run the
+GUI there, next to the data on the cluster file system, instead of copying `redux/` back and forth:
+
+1. (Optional) Laptop: build `firestrct.fits` and copy it with the raw frames to the cluster storage
+   once — or do this step on the desktop too.
+2. Browser desktop (a compute-node session): `conda activate fire_reduce; firehose`. Load the
+   firestrct, trace orders, make flats and check them in ds9, set Preferences, as on the laptop.
+3. Extraction, either
+   - **on the desktop node itself:** Preferences ▸ Parallel processing on, workers ≤ the cores the
+     desktop session was given; then Run Pipeline as on the laptop; or
+   - **as a batch job** (big runs, or a small desktop session): save the firestrct, then submit
+     `scripts/slurm_firehose_1node.sbatch` with `sbatch` from a terminal on the desktop (or the
+     login node). A "Run on cluster" button that does this from the GUI is planned (PUNCHLIST F6).
+4. When the job ends, load its saved FireStruct (`firestrct_<jobid>.fits`) in the GUI on the desktop
+   and do the telluric corrections and combining there.
+
+Request the desktop session with enough cores and memory for what you plan to run on it (about
+2 GB per frame reduced at once).
+
+## Alternative: laptop + batch job (rsync)
 
 1. Laptop: build the firestrct, trace orders and make flats in the GUI (they need checking by eye).
 2. Copy `Raw/` and `redux/` (incl. `Flat/` and `firestrct.fits`) to the cluster's shared storage
