@@ -626,7 +626,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                    helio_mode: str = "correct",
                    ave_fwhm: float | None = None, archive_shift="auto", orders=None,
                    profile_input=None, progress=None, fix_idl_bugs: bool = True,
-                   plot: Callable[[str, dict], None] | None = None) -> ExtractResult:
+                   plot: Callable[[str, dict], None] | None = None,
+                   order_progress: Callable[[int, int], None] | None = None) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -645,6 +646,9 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     ``xbin``, ``ybin``, ``gfit``), ``'fwhm'`` after it (``orders``, ``fwhm``, ``s2n``, ``measured``,
     all FWHM in slit fraction), and ``'objprofile'`` per optimally extracted order (``order``,
     ``x``, ``data``, ``x_model``, ``model``). Errors in the hook are logged and ignored.
+    ``order_progress(k, n)``: called after each extracted order (``k`` of ``n`` done; progress
+    display, not in IDL). ``Exception``-s in it are logged and ignored; a ``BaseException`` (a
+    cancel request) stops the extraction.
     """
     say = progress or (lambda msg: log.info(msg))
 
@@ -743,6 +747,16 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     svaper = None
     exptime = float(hdr.get("EXPTIME", 0) or 0)
     order_done = []
+    n_todo = sum(1 for q in srt_s2n if orders is None or int(q) in orders)
+
+    def tick():
+        if order_progress is None:
+            return
+        try:
+            order_progress(len(order_done), n_todo)
+        except Exception:                 # noqa: BLE001 - a progress display must never stop a reduction
+            log.debug("order progress hook failed", exc_info=True)
+    tick()
     for iorder in srt_s2n:
         qq = int(iorder)
         if orders is not None and qq not in orders:
@@ -819,6 +833,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
             if exptime != 0:
                 objstr["EXP"][sci2] = exptime
         order_done.append(qq)
+        tick()
     for name in ("IMG_FIL", "ARC_FIL", "UT"):
         if name in objstr.dtype.names and objstr[name][0] == "":
             objstr[name][0] = " "

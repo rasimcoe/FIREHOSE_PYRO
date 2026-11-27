@@ -99,6 +99,18 @@ MIN_TIME_FOR_OH = 307.0          # fire_pipe: minimum exptime (s) for an OH wave
 PRODUCT_DIRS = ("Flat", "Arcs", "Final", "Object", "FSpec", "Raw")
 NORD = 21
 
+#: ``PipelineCallbacks.progress`` steps that are not a reduction step: ``'queued'`` (sent for every
+#: selected frame when a run starts), ``'start'``, and the final status of a frame.
+PROGRESS_QUEUED = "queued"
+PROGRESS_START = "start"
+PROGRESS_FINAL = ("done", "exists", "skipped", "failed", "cancelled")
+SCIENCE_SHARE = 0.7              # share of a frame's progress bar for the science frame (rest: tellurics)
+
+
+def default_nworkers() -> int:
+    """Default number of parallel workers: ``min(6, os.cpu_count())``."""
+    return max(1, min(6, os.cpu_count() or 1))
+
 
 # ---------------------------------------------------------------------------
 # preferences and callbacks
@@ -156,6 +168,13 @@ class PipelinePrefs:
       PUNCHLIST 13b). On 2019 data the two differ by 1–2 rows.
     * ``min_time_for_oh``: warn for OH solutions on shorter exposures (307 s).
     * ``raise_errors``: re-raise unexpected exceptions instead of skipping the exposure.
+
+    Parallel reduction (PUNCHLIST 38/F2; :mod:`firehose_pyro.echelle.parallel`; products are the
+    same as serial):
+
+    * ``parallel``: reduce science frames (+ their tellurics) as Ray tasks (False = the serial loop).
+    * ``nworkers``: frames reduced at once (default ``min(6, os.cpu_count())``).
+    * ``ray_address``: None starts a local Ray; ``'auto'`` joins a running cluster (Slurm, docs/SLURM.md).
     """
     clobber: bool = False
     chkwpix: int = 0
@@ -181,6 +200,9 @@ class PipelinePrefs:
     row_cuts: str = "auto"
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
+    parallel: bool = False
+    nworkers: int = field(default_factory=default_nworkers)
+    ray_address: str | None = None
 
     IDL2019 = dict(fix_idl_bugs=False, oh_from_struct=True, archive_shift="auto", tweak_level=0.8,
                    last_order_xfrac_offset=0.05, helio_mode="idl", fix_gain=False, apply_illumflat=False,
@@ -234,7 +256,14 @@ class PipelineCallbacks:
       (IDL showed them at -50..200 and -6..6). As in IDL, not for the boxcar-with-profile branch
       (its ``CHK`` is commented out) nor for tellurics.
     * ``extract_plot(event, payload)``: live extraction plots (``fire_echextobj(plot=...)``; the
-      IDL profile/FWHM plot windows, PUNCHLIST F1), for science frames and tellurics.
+      IDL profile/FWHM plot windows, PUNCHLIST F1), for science frames and tellurics. Not used
+      in parallel runs.
+    * ``progress(frame, step, fraction)``: structured progress of each science frame (not in
+      IDL): ``frame`` is the science frame number, ``step`` a short text (``'wavelength
+      calibration'``, ``'sky model'``, ``'object finding'``, ``'extraction order 5 of 21'``,
+      ``'telluric 2049: sky model'``, ...) or one of :data:`PROGRESS_QUEUED`, :data:`PROGRESS_START`,
+      :data:`PROGRESS_FINAL`; ``fraction`` (0-1) is the frame's progress including its tellurics.
+      Called at step boundaries and once per extracted order, in serial and parallel runs.
     """
     status: Callable[[str], None] | None = None
     siren: Callable[[str], None] | None = None
@@ -246,6 +275,7 @@ class PipelineCallbacks:
     extract_progress: Callable[[str], None] | None = None
     extract_chk: Callable | None = None
     extract_plot: Callable[[str, dict], None] | None = None
+    progress: Callable[[str, str, float], None] | None = None
 
 
 class SkipExposure(Exception):
@@ -278,6 +308,7 @@ class ExposureResult:
 @dataclass
 class PipelineResult:
     exposures: list[ExposureResult] = field(default_factory=list)
+    cancelled: bool = False        # a parallel run stopped by the user (frames not listed were not finished)
 
     def by_status(self, status: str) -> list[ExposureResult]:
         return [e for e in self.exposures if e.status == status]
@@ -442,6 +473,30 @@ class FirePipe:
         self.box_rad = None
         self.shiftpix = 0.0
         self.prof_tabinput = False
+        #: wavelength solutions built before a parallel fan-out (resolved ArcImg path -> None, or the
+        #: error message if building it failed); empty in serial runs
+        self.prebuilt_arcs: dict[str, str | None] = {}
+        self._pframe = ""                 # progress: current science frame, label prefix, range
+        self._pprefix = ""
+        self._prange = (0.0, 1.0)
+
+    # ------------------------------------------------------------ progress
+    def _progress(self, step: str, fraction: float = 0.0) -> None:
+        """``callbacks.progress`` for the current frame; ``fraction`` is within the current item
+        (science frame or one telluric)."""
+        if self.cb.progress is None or not self._pframe:
+            return
+        lo, hi = self._prange
+        self.cb.progress(self._pframe, self._pprefix + step, lo + (hi - lo) * min(max(fraction, 0.0), 1.0))
+
+    def _order_progress(self, lo: float, hi: float) -> Callable[[int, int], None] | None:
+        """``fire_echextobj(order_progress=...)``: 'extraction order k of n' over [lo, hi] of the item."""
+        if self.cb.progress is None:
+            return None
+
+        def cb(k: int, n: int) -> None:
+            self._progress(f"extraction order {k} of {n}", lo + (hi - lo) * (k / n if n else 1.0))
+        return cb
 
     # ------------------------------------------------------------ messaging
     def status(self, msg: str) -> None:
@@ -529,6 +584,10 @@ class FirePipe:
         self.status(f"fire_pipe:  Will run pipeline on {len(names)} object{'s' if len(names) != 1 else ''}:")
         for t in names:
             self.status("    " + t)
+        if self.cb.progress is not None:
+            for _, idx in selection:
+                for i in idx:
+                    self.cb.progress(fitnum(self.fs[i].fitsfile), PROGRESS_QUEUED, 0.0)
         for itarg, (target, idx) in enumerate(selection):
             if not idx:
                 log.warning("No frames found for this target (%s)", target)
@@ -538,11 +597,26 @@ class FirePipe:
                 rec = self.fs[i]
                 self.status(f"  Analyzing exposure {rec.fitsfile} (file {iframe + 1} of {len(idx)} for object "
                             f"{itarg + 1} of {len(names)})")
-                sci = self._guard(result, rec, "science", lambda rec=rec: self.reduce_science(rec))
-                if sci is not None and sci.status in ("skipped", "failed"):
-                    continue                     # IDL 'continue' skips the tellurics too
-                self._tellurics(result, rec)
+                self.reduce_frame(result, rec)
         return result
+
+    def reduce_frame(self, result: PipelineResult, rec: FireRecord) -> ExposureResult | None:
+        """One science frame and then its tellurics (the body of IDL ``fire_pipe``'s exposure loop).
+
+        The same function runs in the serial loop and in each parallel task. Returns the science
+        frame's :class:`ExposureResult`; all results are appended to ``result``.
+        """
+        frame = fitnum(rec.fitsfile)
+        self._pframe, self._pprefix, self._prange = frame, "", (0.0, SCIENCE_SHARE)
+        if self.cb.progress is not None:
+            self.cb.progress(frame, PROGRESS_START, 0.0)
+        sci = self._guard(result, rec, "science", lambda rec=rec: self.reduce_science(rec))
+        if sci is None or sci.status not in ("skipped", "failed"):
+            self._tellurics(result, rec)       # IDL 'continue' skips the tellurics of a skipped frame
+        if self.cb.progress is not None:
+            self.cb.progress(frame, sci.status if sci is not None else "failed", 1.0)
+        self._pframe = ""
+        return sci
 
     def _guard(self, result: PipelineResult, rec: FireRecord, kind: str, fn, science: str | None = None):
         frame = fitnum(rec.fitsfile) if kind == "science" else ""
@@ -571,61 +645,14 @@ class FirePipe:
 
     def reduce_science(self, rec: FireRecord) -> ExposureResult:
         p = self.prefs
-        scifil1 = rec.get("fitsfile", donotcalc=True).strip()
-        scifil = self.raw(rec, scifil1)
-        frame = fitnum(scifil1)
-        pixflat = self.product(rec.get("pixflatfile"))
-        illum = self.product(rec.get("illumflatfile"))
-        rec.get("tfiles")
-        ordrfil = self.product(rec.get("orderfile"))
-        rec.get("ordr_str_file")
-        objname = f"{rec.get('object')} ({frame})"
-        log.info("********************************************")
-        log.info("Reducing object file: %s", scifil1)
-        log.info("********************************************")
-
-        mode = self.wavecal_mode(rec)
-        oh = mode == "OH"
-        if oh:
-            wcfiles = [scifil]
-        else:
-            wcfiles = [self.raw(rec, a) for a in rec.get("arcs")]
-        self._reset_stale_arc_names(rec, oh)
-        wcfits = self.product(rec.get("arcfits", oh=oh, thar=not oh))
-        wcimg = self.product(rec.get("arcimgfits", oh=oh, thar=not oh))
-        if not wcfiles:
-            raise SkipExposure(f"wavelength calibration file for science file {scifil} does not exist!")
-        if len(wcfiles) > 1:
-            log.warning("fire_pipe: %d arcs listed for %s; using the last (%s)", len(wcfiles), scifil1, wcfiles[-1])
-        wcfile = wcfiles[-1]
-        if p.verbose:
-            log.info("WAVELENGTH CALIBRATION: science %s, use %s, wavecal file %s, pixflat %s, illumflat %s%s, "
-                     "orders %s -> %s, %s; clobber=%s", scifil, mode, wcfile, pixflat, illum,
-                     "" if p.apply_illumflat else " (not applied)", ordrfil, wcfits, wcimg, p.clobber)
-        if ordrfil is None or not ordrfil.is_file():
-            raise SkipExposure(f"Order mask {ordrfil} does not exist")
-        omask_fsr, slits = read_orders(ordrfil)
+        self._progress("wavelength calibration", 0.0)
+        s = self._science_setup(rec)
+        scifil1, scifil, frame, pixflat, illum = s.scifil1, s.scifil, s.frame, s.pixflat, s.illum
+        oh, wcfile, wcimg, omask_fsr, slits = s.oh, s.wcfile, s.wcimg, s.omask_fsr, s.slits
         tset = (slits.left, slits.right)
 
         # ---- arc solution
-        if not wcimg.is_file() or p.clobber:
-            if oh:
-                exptime = float(rec.get("exptime"))
-                if exptime < p.min_time_for_oh:
-                    self.siren(f"fire_pipe: WARNING: Attempting an OH wavecal for exptime < {p.min_time_for_oh:g} "
-                               "sec.  The lines are faint, you should consider ThAr.  Caveat emptor!",
-                               logging.WARNING)
-                job = C.ArcJob(frame, wcfile, "OH")
-            else:
-                lamp = str(fits.getheader(wcfile).get("LAMP", "")).strip()
-                if lamp not in ("ThAr", "Ar"):
-                    raise SkipExposure(f"Arc solution requested for {wcfile} but the lamps are not on!")
-                job = C.ArcJob(fitnum(wcfile), wcfile, "ThAr", tweak_with=scifil)
-            self._run_arc(job, slits, omask_fsr, wcimg, wcfits, objname)
-            self.status("    ...done with wavelength calibration")
-        else:
-            log.info("fire_pipe: Using existing arc solution (no /clobber): %s", wcimg)
-            self.status("    ...done with wavelength calibration")
+        self._science_arc(s)
         if not wcimg.is_file():
             raise SkipExposure(f"Wavelength calibration image ({wcimg}) does not exist!  fire_arc FAILED!")
         waveimg = fits.getdata(wcimg).astype(np.float64)
@@ -642,6 +669,7 @@ class FirePipe:
             return res
 
         # ---- process, tilts
+        self._progress("slit tilts", 0.12)
         sci = self._proc(scifil, pixflat, illum)
         sciimg, sciivar, scihdr = sci.flux, sci.ivar, sci.hdr
         skyimg = skyivar = None
@@ -662,6 +690,7 @@ class FirePipe:
             piximg = self._makescipix(sciimg, slits, arc2=arcimg)
 
         # ---- sky
+        self._progress("sky model", 0.2)
         if not p.sep_sky_exp:
             skyimage = S.fire_skymodel(sciimg, sciivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs)
             self.status("    ...done creating sky model")
@@ -676,6 +705,7 @@ class FirePipe:
             res.products["gsky"] = _write_gz_image(outfil.parent / f"gsky{frame}.fits", skyimage)
 
         # ---- object finding
+        self._progress("object finding", 0.3)
         objfindimage = sciimg - skyimage
         chkobj = int(p.chkobj)
         inter = None
@@ -714,8 +744,12 @@ class FirePipe:
         self.status("    ...done finding object")
 
         # ---- extraction
+        self._progress("extraction", 0.35)
         kw = dict(helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
                   progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs, plot=self.cb.extract_plot)
+        oprog = self._order_progress(0.35, 1.0)
+        if oprog is not None:
+            kw["order_progress"] = oprog
         chk_ext = bool(p.chkext) and self.cb.extract_chk is not None
         if p.bright:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
@@ -741,6 +775,77 @@ class FirePipe:
         res.products["final"] = X.write_final(ext, outfil)
         self.status("    ...done extracting object")
         return res
+
+    def _science_setup(self, rec: FireRecord) -> _SciSetup:
+        """File names, wavelength-calibration mode and order traces of a science frame (the head of
+        IDL ``fire_pipe``'s exposure loop; ``fire_get`` side effects on ``rec`` as in IDL)."""
+        p = self.prefs
+        scifil1 = rec.get("fitsfile", donotcalc=True).strip()
+        scifil = self.raw(rec, scifil1)
+        frame = fitnum(scifil1)
+        pixflat = self.product(rec.get("pixflatfile"))
+        illum = self.product(rec.get("illumflatfile"))
+        rec.get("tfiles")
+        ordrfil = self.product(rec.get("orderfile"))
+        rec.get("ordr_str_file")
+        objname = f"{rec.get('object')} ({frame})"
+        log.info("********************************************")
+        log.info("Reducing object file: %s", scifil1)
+        log.info("********************************************")
+
+        mode = self.wavecal_mode(rec)
+        oh = mode == "OH"
+        if oh:
+            wcfiles = [scifil]
+        else:
+            wcfiles = [self.raw(rec, a) for a in rec.get("arcs")]
+        self._reset_stale_arc_names(rec, oh)
+        wcfits = self.product(rec.get("arcfits", oh=oh, thar=not oh))
+        wcimg = self.product(rec.get("arcimgfits", oh=oh, thar=not oh))
+        if not wcfiles:
+            raise SkipExposure(f"wavelength calibration file for science file {scifil} does not exist!")
+        if len(wcfiles) > 1:
+            log.warning("fire_pipe: %d arcs listed for %s; using the last (%s)", len(wcfiles), scifil1, wcfiles[-1])
+        wcfile = wcfiles[-1]
+        if p.verbose:
+            log.info("WAVELENGTH CALIBRATION: science %s, use %s, wavecal file %s, pixflat %s, illumflat %s%s, "
+                     "orders %s -> %s, %s; clobber=%s", scifil, mode, wcfile, pixflat, illum,
+                     "" if p.apply_illumflat else " (not applied)", ordrfil, wcfits, wcimg, p.clobber)
+        if ordrfil is None or not ordrfil.is_file():
+            raise SkipExposure(f"Order mask {ordrfil} does not exist")
+        omask_fsr, slits = read_orders(ordrfil)
+        return _SciSetup(scifil1, scifil, frame, pixflat, illum, objname, oh, wcfile, wcfits, wcimg, omask_fsr,
+                         slits, rec)
+
+    def _science_arc(self, s: _SciSetup) -> None:
+        """Wavelength solution of a science frame (``fire_arc2`` [+ ``fire_thar_tweak``]) unless it
+        exists (and no ``clobber``) or was built before a parallel fan-out (:attr:`prebuilt_arcs`)."""
+        p = self.prefs
+        rec, frame, oh, wcfile, wcimg, scifil = s.rec, s.frame, s.oh, s.wcfile, s.wcimg, s.scifil
+        key = arc_key(wcimg)
+        if key in self.prebuilt_arcs:
+            if self.prebuilt_arcs[key]:
+                raise SkipExposure(self.prebuilt_arcs[key])
+            log.info("fire_pipe: Using the arc solution built before the parallel fan-out: %s", wcimg)
+            self.status("    ...done with wavelength calibration")
+        elif not wcimg.is_file() or p.clobber:
+            if oh:
+                exptime = float(rec.get("exptime"))
+                if exptime < p.min_time_for_oh:
+                    self.siren(f"fire_pipe: WARNING: Attempting an OH wavecal for exptime < {p.min_time_for_oh:g} "
+                               "sec.  The lines are faint, you should consider ThAr.  Caveat emptor!",
+                               logging.WARNING)
+                job = C.ArcJob(frame, wcfile, "OH")
+            else:
+                lamp = str(fits.getheader(wcfile).get("LAMP", "")).strip()
+                if lamp not in ("ThAr", "Ar"):
+                    raise SkipExposure(f"Arc solution requested for {wcfile} but the lamps are not on!")
+                job = C.ArcJob(fitnum(wcfile), wcfile, "ThAr", tweak_with=scifil)
+            self._run_arc(job, s.slits, s.omask_fsr, wcimg, s.wcfits, s.objname)
+            self.status("    ...done with wavelength calibration")
+        else:
+            log.info("fire_pipe: Using existing arc solution (no /clobber): %s", wcimg)
+            self.status("    ...done with wavelength calibration")
 
     @staticmethod
     def _reset_stale_arc_names(rec: FireRecord, oh: bool) -> None:
@@ -786,23 +891,41 @@ class FirePipe:
             return
         self.status(f"  Extracting {len(tells)} telluric files for this exposure "
                     f"({', '.join(fitnum(t) for t in tells)})")
+        lo, hi = self._prange[1], 1.0
         for itel, telfile in enumerate(tells):
             tfr = fitnum(telfile)
-            if telfile in self.tellsdone:
+            if not self._claim_telluric(telfile):
                 self.status(f"    ...Skipping telluric file {tfr} ({itel + 1} of {len(tells)}; already visited for "
                             "this pipeline run.)")
                 continue
             self.status(f"    Analyzing telluric file {self.raw(rec, telfile)} ({itel + 1} of {len(tells)})...")
+            self._pprefix = f"telluric {tfr}: "
+            self._prange = (lo + (hi - lo) * itel / len(tells), lo + (hi - lo) * (itel + 1) / len(tells))
 
             def fn(itel=itel, telfile=telfile, tfr=tfr):
                 r = self.reduce_telluric(rec, itel, telfile)
                 r.frame, r.science = tfr, sci_frame
                 return r
-            tr = self._guard(result, rec, "telluric", fn, science=sci_frame)
+            tr = None
+            try:
+                tr = self._guard(result, rec, "telluric", fn, science=sci_frame)
+            finally:
+                self._release_telluric(telfile, tr)
             if tr is not None:
                 tr.frame = tr.frame or tfr
+        self._pprefix = ""
 
-    def reduce_telluric(self, rec: FireRecord, itel: int, telfile: str) -> ExposureResult:
+    def _claim_telluric(self, telfile: str) -> bool:
+        """May this run reduce ``telfile`` now? Serial: unless already reduced in this run (IDL
+        ``tellsdone``). Parallel tasks ask the run's coordinator instead (no telluric is extracted
+        by two tasks at once)."""
+        return telfile not in self.tellsdone
+
+    def _release_telluric(self, telfile: str, res: ExposureResult | None) -> None:
+        """Called after each telluric attempt (serial: nothing to do)."""
+
+    def _telluric_setup(self, rec: FireRecord, itel: int, telfile: str) -> _TelSetup:
+        """File names of telluric ``itel`` (0-based) of a science record (``fire_get``, as in IDL)."""
         p = self.prefs
         std = itel + 1
         tfr = fitnum(telfile)
@@ -820,6 +943,20 @@ class FirePipe:
                      twcfits, twcimg)
         objstrfil = self.product(rec.get("objstrfile", std=std))
         outfil = self.product(rec.get("echextfile", std=std))
+        return _TelSetup(itel, tfr, tarc, pixflat, illum, ordrfil, twcfits, twcimg, tobjname, telraw, objstrfil,
+                         outfil)
+
+    def _telluric_orders(self, t: _TelSetup):
+        if t.ordrfil is None or not t.ordrfil.is_file():
+            raise SkipExposure("Order mask not found.")
+        return read_orders(t.ordrfil)
+
+    def reduce_telluric(self, rec: FireRecord, itel: int, telfile: str) -> ExposureResult:
+        p = self.prefs
+        self._progress("wavelength calibration", 0.0)
+        t = self._telluric_setup(rec, itel, telfile)
+        tfr, tarc, pixflat, illum, twcimg = t.tfr, t.tarc, t.pixflat, t.illum, t.twcimg
+        telraw, objstrfil, outfil = t.telraw, t.objstrfil, t.outfil
         res = ExposureResult(tfr, "telluric", "done", products={"arcimg": twcimg, "obj": objstrfil,
                                                                "final": _gz(outfil)})
         if objstrfil.is_file() and not p.clobber:
@@ -827,12 +964,62 @@ class FirePipe:
             self.status(f"    ...done extracting telluric file {tfr} ({itel + 1}) (already extracted)")
             res.status, res.message = "exists", "already extracted"
             return res
-        if ordrfil is None or not ordrfil.is_file():
-            raise SkipExposure("Order mask not found.")
-        omask_fsr, slits = read_orders(ordrfil)
+        omask_fsr, slits = self._telluric_orders(t)
         tset = (slits.left, slits.right)
 
-        if twcimg.is_file() and not p.clobber:
+        self._telluric_arc(t, slits, omask_fsr)
+        if not twcimg.is_file():
+            raise SkipExposure(f"Telluric wavelength calibration image ({twcimg}) does not exist!  fire_arc FAILED!")
+        waveimg = fits.getdata(twcimg).astype(np.float64)
+
+        self._progress("slit tilts", 0.12)
+        sci = self._proc(telraw, pixflat, illum, telluric=True)
+        if tarc is None:
+            # IDL: tilts from the science frame's wavelength-calibration frame (no /THAR)
+            mode = self.wavecal_mode(rec)
+            wc = self.raw(rec, rec.get("fitsfile", donotcalc=True)) if mode == "OH" else \
+                self.raw(rec, rec.get("arcs")[-1])
+            a = self._proc(wc, pixflat, illum, telluric=True).flux
+            piximg = self._makescipix(a, slits, arc2=a)
+        else:
+            a = self._proc(tarc, pixflat, illum, telluric=True).flux    # always ThAr: the sky is too faint in ~1 s
+            piximg = self._makescipix(a, slits, arc2=a, thar=True)
+        self._progress("sky model", 0.25)
+        skyimage = S.fire_skymodel(sci.flux, sci.ivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs)
+        if p.save_global_sky:
+            res.products["gsky"] = _write_gz_image(outfil.parent / f"gsky{tfr}.fits", skyimage)
+        self._progress("object finding", 0.45)
+        found = FO.fire_findobj(sci.flux - skyimage, sci.ivar, 10.0 ** waveimg, tset, std=True,
+                                box_rad=self.box_rad, archive_shift=self._archive_shift_findobj(),
+                                last_order_xfrac_offset=p.last_order_xfrac_offset)
+        if found is None:
+            raise SkipExposure(f"fire_findobj failed for telluric {telfile}")
+        self._progress("extraction", 0.5)
+        kw = {}
+        oprog = self._order_progress(0.5, 1.0)
+        if oprog is not None:
+            kw["order_progress"] = oprog
+        ext = X.fire_echextobj(sci.flux, sci.ivar, sci.hdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
+                               std=True, helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
+                               progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs,
+                               plot=self.cb.extract_plot, **kw)
+        X.write_obj(ext, objstrfil)
+        res.products["final"] = X.write_final(ext, outfil)
+        self.tellsdone.append(telfile)
+        self.status(f"    ...done extracting telluric file {tfr} ({itel + 1})")
+        return res
+
+    def _telluric_arc(self, t: _TelSetup, slits, omask_fsr) -> None:
+        """Wavelength solution of a telluric's arc (``TARCS[0]``) unless it exists (and no ``clobber``)
+        or was built before a parallel fan-out (:attr:`prebuilt_arcs`)."""
+        p = self.prefs
+        tarc, twcimg = t.tarc, t.twcimg
+        key = arc_key(twcimg)
+        if key in self.prebuilt_arcs:
+            if self.prebuilt_arcs[key]:
+                raise SkipExposure(self.prebuilt_arcs[key])
+            self.status("    ...done with telluric wavelength calibration (built before the parallel fan-out)")
+        elif twcimg.is_file() and not p.clobber:
             self.status("    ...done with telluric wavelength calibration (already existed, /clobber not passed)")
         else:
             if tarc is None:
@@ -846,40 +1033,109 @@ class FirePipe:
                 self.siren(f"Lamp not on for telluric wavelength calibration file ({tarc})!  Will attempt to use OH "
                            "lines.  Check your results!", logging.WARNING)
                 job = C.ArcJob(fitnum(tarc), tarc, "OH")
-            self._run_arc(job, slits, omask_fsr, twcimg, twcfits, tobjname)
+            self._run_arc(job, slits, omask_fsr, twcimg, t.twcfits, t.tobjname)
             self.status("    ...done with telluric wavelength calibration")
-        if not twcimg.is_file():
-            raise SkipExposure(f"Telluric wavelength calibration image ({twcimg}) does not exist!  fire_arc FAILED!")
-        waveimg = fits.getdata(twcimg).astype(np.float64)
 
-        sci = self._proc(telraw, pixflat, illum, telluric=True)
-        if tarc is None:
-            # IDL: tilts from the science frame's wavelength-calibration frame (no /THAR)
-            mode = self.wavecal_mode(rec)
-            wc = self.raw(rec, rec.get("fitsfile", donotcalc=True)) if mode == "OH" else \
-                self.raw(rec, rec.get("arcs")[-1])
-            a = self._proc(wc, pixflat, illum, telluric=True).flux
-            piximg = self._makescipix(a, slits, arc2=a)
-        else:
-            a = self._proc(tarc, pixflat, illum, telluric=True).flux    # always ThAr: the sky is too faint in ~1 s
-            piximg = self._makescipix(a, slits, arc2=a, thar=True)
-        skyimage = S.fire_skymodel(sci.flux, sci.ivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs)
-        if p.save_global_sky:
-            res.products["gsky"] = _write_gz_image(outfil.parent / f"gsky{tfr}.fits", skyimage)
-        found = FO.fire_findobj(sci.flux - skyimage, sci.ivar, 10.0 ** waveimg, tset, std=True,
-                                box_rad=self.box_rad, archive_shift=self._archive_shift_findobj(),
-                                last_order_xfrac_offset=p.last_order_xfrac_offset)
-        if found is None:
-            raise SkipExposure(f"fire_findobj failed for telluric {telfile}")
-        ext = X.fire_echextobj(sci.flux, sci.ivar, sci.hdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
-                               std=True, helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
-                               progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs,
-                               plot=self.cb.extract_plot)
-        X.write_obj(ext, objstrfil)
-        res.products["final"] = X.write_final(ext, outfil)
-        self.tellsdone.append(telfile)
-        self.status(f"    ...done extracting telluric file {tfr} ({itel + 1})")
-        return res
+
+@dataclass
+class _SciSetup:
+    scifil1: str
+    scifil: str
+    frame: str
+    pixflat: Path | None
+    illum: Path | None
+    objname: str
+    oh: bool
+    wcfile: str
+    wcfits: Path | None
+    wcimg: Path
+    omask_fsr: np.ndarray
+    slits: object
+    rec: FireRecord
+
+
+@dataclass
+class _TelSetup:
+    itel: int
+    tfr: str
+    tarc: str | None
+    pixflat: Path | None
+    illum: Path | None
+    ordrfil: Path | None
+    twcfits: Path | None
+    twcimg: Path | None
+    tobjname: str
+    telraw: str
+    objstrfil: Path
+    outfil: Path
+
+
+def arc_key(path) -> str:
+    """Key of a wavelength-solution product in :attr:`FirePipe.prebuilt_arcs` (resolved path)."""
+    return "" if path is None else str(Path(path).resolve())
+
+
+def prebuild_shared_arcs(pipe: FirePipe, records: Sequence[FireRecord]) -> dict[str, str | None]:
+    """Build, once and in serial order, the wavelength solutions that several reductions of a
+    parallel run would write (a ThAr ``ArcImg`` shared by science frames, a telluric arc
+    ``TARCS[0]`` shared by several telluric frames), so that no two tasks write the same file.
+
+    Each shared solution is built as the serial loop builds it for its first user (``clobber``
+    or missing: ``fire_arc2`` [+ ``fire_thar_tweak`` with that first science frame]; otherwise
+    the existing file is used). Solutions used by one reduction only (OH solutions of each
+    science frame) are left to the frame's task. Returns ``{arc_key: None or error message}``
+    for :attr:`FirePipe.prebuilt_arcs`. Runs on the coordinator; ``fire_get`` side effects go to
+    the real records, as in a serial run.
+
+    Deviation (documented in docs/RUNNING.md): with ``clobber`` the serial loop re-runs a shared
+    ThAr solution for each science frame (``fire_thar_tweak`` with that frame; the file ends up
+    with the last frame's tweak); here it is built once, tweaked with the first frame, which is
+    what the serial loop does without ``clobber``.
+    """
+    users: dict[str, list] = {}
+    for rec in records:
+        try:
+            s = pipe._science_setup(rec)
+            users.setdefault(arc_key(s.wcimg), []).append(("science", s))
+        except Exception as e:                       # noqa: BLE001 - the task reports it
+            log.debug("prebuild: no science arc for %s (%s)", rec.fitsfile, e)
+        tells = rec.get("tfiles")
+        if not tells or (len(tells) == 1 and tells[0].strip().lower() == "unknown"):
+            continue
+        for itel, telfile in enumerate(tells):
+            try:
+                t = pipe._telluric_setup(rec, itel, telfile)
+            except Exception as e:                   # noqa: BLE001
+                log.debug("prebuild: no telluric arc for %s (%s)", telfile, e)
+                continue
+            if t.twcimg is None:
+                continue
+            lst = users.setdefault(arc_key(t.twcimg), [])
+            if not any(k == "telluric" and u.telraw == t.telraw for k, u in lst):
+                lst.append(("telluric", t))
+    out: dict[str, str | None] = {}
+    for key, lst in users.items():
+        if len(lst) < 2 or not key:
+            continue
+        kind, u = lst[0]
+        try:
+            if kind == "science":
+                pipe._science_arc(u)
+                path = u.wcimg
+            else:
+                omask_fsr, slits = pipe._telluric_orders(u)
+                pipe._telluric_arc(u, slits, omask_fsr)
+                path = u.twcimg
+            out[key] = None if Path(path).is_file() else \
+                f"Wavelength calibration image ({path}) does not exist!  fire_arc FAILED!"
+        except Exception as e:                       # noqa: BLE001 - every user of this arc skips
+            if pipe.prefs.raise_errors and not isinstance(e, SkipExposure):
+                raise
+            out[key] = str(e) if isinstance(e, SkipExposure) else f"{type(e).__name__}: {e}"
+            pipe.siren(f"fire_pipe: ERROR! shared wavelength solution {Path(key).name}: {out[key]}")
+        log.info("fire_pipe: shared wavelength solution %s (%d users) %s", Path(key).name, len(lst),
+                 "ready" if out[key] is None else "FAILED")
+    return out
 
 
 def _gz(path: Path) -> Path:
