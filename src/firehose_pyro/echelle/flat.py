@@ -52,7 +52,10 @@ Behavior kept from IDL (flagged for the owner, not "fixed"):
 Two constants differ between the reference source (650b720) and the IDL code that made the
 Jan 2019 products; the golden products are reproduced only with the second value:
 ``ARCHIVE_SHIFT`` (``fire_ordermask``, 34 vs 44) and ``TWEAK_LEVEL`` (0.9 vs 0.8 of the
-profile peak). Both are parameters; defaults follow the source.
+profile peak). Both are parameters. Owner decision 2026-11-27 (PUNCHLIST 14): ``TWEAK_LEVEL``
+defaults to 0.8 (the 2019 value; the source comment also says 80%); the low-level
+``archive_shift`` defaults here stay at the source's 34, while ``calibrate_night`` and the
+pipeline/GUI default to ``'auto'`` (PUNCHLIST 5).
 
 Known, accepted differences: IDL ``sort`` is not stable, so the order of tied ``ximg``
 values (float32) before the running median is not reproducible (acts on vectors that are
@@ -100,7 +103,7 @@ def traceset2xy(tset: SlitSet, side: int) -> np.ndarray:
 
 
 ARCHIVE_SHIFT = _om.ARCHIVE_SHIFT   # fire_ordermask.pro @ 650b720 (34); the Jan 2019 golden products need 44
-TWEAK_LEVEL = 0.9    # superflat /TWEAK threshold @ 650b720; the Jan 2019 golden products need 0.8
+TWEAK_LEVEL = 0.8    # superflat /TWEAK threshold: 2019 value and default (owner 2026-11-27); 650b720 has 0.9
 
 
 def fire_ordermask(tset: SlitSet, fsr: bool = True, cryo_factor: float = 0.9875, width: float = 0.8,
@@ -352,7 +355,7 @@ def _tweak_grid(start: float, stop: float, step: float) -> np.ndarray:
 
 
 def _normalize_orders(image: np.ndarray, geom: OrderGeometry, piximg: np.ndarray, specsamp: float, gain: float,
-                      use_gain: bool, tweak: bool, chk: Callback | None, tweak_level: float = 0.9):
+                      use_gain: bool, tweak: bool, chk: Callback | None, tweak_level: float = TWEAK_LEVEL):
     """Shared per-order loop of fire_superfast_superflat / fire_superflat.
 
     Divides ``image`` (in place) by the spectral B-spline (vs ``piximg``) and the clipped

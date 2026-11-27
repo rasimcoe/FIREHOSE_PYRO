@@ -11,9 +11,11 @@ Port of the numerics of ``Spextool/pro/fire_xfindshift.pro``:
 * ``fire_xfindshift_noninteractive`` + ``fire_xtellcor_allshift`` /
   ``fire_xtellcor_finish_allshift`` ("Auto-fit All Orders").
 
-IDL bug kept (documented): ``fire_xfindshift_noninteractive`` accepts ``minwv``/``maxwv`` but
-never uses them; the search range is the whole order. ``use_wave_window=True`` applies the
-windows the code comments intend (not IDL behaviour).
+Deviation (IDL bug fixed by default, owner decision 2026-11-27, PUNCHLIST 48):
+``fire_xfindshift_noninteractive`` accepts ``minwv``/``maxwv`` but never uses them, so IDL
+searches the whole order. ``allshift(use_wave_window=True)`` (default) applies the windows
+(then it agrees with pySpextool ``find_shift``); ``False`` (``--idl2019`` GUI, golden tests)
+reproduces IDL.
 """
 from __future__ import annotations
 
@@ -79,11 +81,12 @@ def autofind(objwave, objflux, telflux, initshift: float = 0.0, srange=None) -> 
     return float(shifts[-1] if coeff[1] >= 0.0 else shifts[0])
 
 
-def allshift(obj_spec, objorders, tel_spec, shifts, use_wave_window: bool = False) -> np.ndarray:
+def allshift(obj_spec, objorders, tel_spec, shifts, use_wave_window: bool = True) -> np.ndarray:
     """``fire_xtellcor_allshift``: auto shift for the orders with a window, keep the others.
 
     ``obj_spec``/``tel_spec``: ``(norders, 3, npix)``; the telluric order is taken at the
     object's order index (IDL "hack by jjb"). Returns updated ``shifts`` (per object order).
+    ``use_wave_window=False`` reproduces IDL's whole-order search (module docstring).
     """
     shifts = np.array(shifts, dtype=np.float64)
     objorders = list(objorders)

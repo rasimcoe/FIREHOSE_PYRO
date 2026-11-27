@@ -39,7 +39,7 @@ def env(tmp_path, monkeypatch):
     _raw(raw / "fire_0011.fits", lamp="")              # an "arc" with the lamp off
     for f in ("Pixflat_0001to0002.fits", "Illumflat_0.60_0003.fits", "Orders_0001.fits"):
         fits.PrimaryHDU(np.ones((2, 2), np.float32)).writeto(red / "Flat" / f)
-    calls = {k: [] for k in ("proc", "makescipix", "sky", "findobj", "extract", "arc")}
+    calls = {k: [] for k in ("proc", "makescipix", "sky", "findobj", "extract", "arc", "arc_fix", "tiltfix")}
     slits = SimpleNamespace(left="L", right="R")
     monkeypatch.setattr(P, "read_orders", lambda path: (np.zeros((2, 2), np.int16), slits))
 
@@ -47,8 +47,11 @@ def env(tmp_path, monkeypatch):
         calls["proc"].append((path.split("/")[-1], pixflat, illumflat))
         return SimpleNamespace(flux=np.ones((2, 2)), ivar=np.ones((2, 2)), hdr=fits.Header())
     monkeypatch.setattr(P, "proc", fake_proc)
-    monkeypatch.setattr(P.T, "makescipix", lambda a, s, arc2=None, thar=False, chk=None: (
-        calls["makescipix"].append(thar), SimpleNamespace(piximg=np.zeros((2, 2))))[1])
+    def fake_makescipix(a, s, arc2=None, thar=False, chk=None, fix_wpix2image_bug=True, fix_global_ncoeff=True):
+        calls["makescipix"].append(thar)
+        calls["tiltfix"].append((fix_wpix2image_bug, fix_global_ncoeff))
+        return SimpleNamespace(piximg=np.zeros((2, 2)))
+    monkeypatch.setattr(P.T, "makescipix", fake_makescipix)
     monkeypatch.setattr(P.S, "fire_skymodel", lambda *a, **k: (calls["sky"].append(k), np.zeros((2, 2)))[1])
 
     def fake_findobj(img, ivar, wave, tset, std=False, **kw):
@@ -73,8 +76,9 @@ def env(tmp_path, monkeypatch):
         return gz
     monkeypatch.setattr(P.X, "write_final", write_final)
 
-    def fake_run_arc(job, slits, omask, outdir, chk=None):
+    def fake_run_arc(job, slits, omask, outdir, chk=None, fix_idl_bugs=True):
         calls["arc"].append((job.name, job.lamp, job.tweak_with))
+        calls["arc_fix"].append(fix_idl_bugs)
         (outdir / "Arcs").mkdir(exist_ok=True)
         img = outdir / product_filename(Product.ARCIMG, [job.arcraw])
         fits.PrimaryHDU(np.full((2, 2), 4.0)).writeto(img, overwrite=True)
@@ -321,8 +325,10 @@ def test_prefs(tmp_path):
     p = P.PipelinePrefs.idl2019()
     assert p.oh_from_struct and p.archive_shift == "auto" and p.tweak_level == 0.8
     assert p.last_order_xfrac_offset == 0.05 and p.helio_mode == "idl" and not p.apply_illumflat
+    assert not p.fix_idl_bugs                                            # idl2019 keeps the IDL bugs
     d = P.PipelinePrefs()
-    assert d.oh_from_struct and d.archive_shift == 34 and d.apply_illumflat and not d.clobber
+    assert d.oh_from_struct and d.archive_shift == "auto" and d.apply_illumflat and not d.clobber
+    assert d.fix_idl_bugs and d.tweak_level == 0.8                       # owner decisions 2026-11-27
     f = tmp_path / "p.toml"
     f.write_text('[pipeline]\nchkobj = 1\nlast_order_xfrac_offset = "none"\n')
     q = P.PipelinePrefs.from_toml(f, base=p)
@@ -330,6 +336,18 @@ def test_prefs(tmp_path):
     f.write_text("nonsense = 1\n")
     with pytest.raises(ValueError):
         P.PipelinePrefs.from_toml(f)
+
+
+@pytest.mark.parametrize("fix", [True, False])
+def test_fix_idl_bugs_plumbing(env, fix):
+    """``prefs.fix_idl_bugs`` reaches tilts, arcs, sky and extraction (True by default; False = idl2019)."""
+    prefs = {} if fix else {"fix_idl_bugs": False}
+    _, pipe = _pipe(env, [_sci(30, tfiles="")], **prefs)
+    pipe.run()
+    c = env.calls
+    assert c["arc_fix"] == [fix] and set(c["tiltfix"]) == {(fix, fix)}
+    assert all(k["bkspace_creep"] is (not fix) for k in c["sky"])
+    assert all(k["fix_idl_bugs"] is fix for k in c["extract"]) and c["extract"]
 
 
 def test_cli(env, monkeypatch, tmp_path):

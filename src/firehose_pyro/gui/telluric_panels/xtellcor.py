@@ -22,7 +22,9 @@ Deviations from IDL:
   corrected spectrum and the object structure;
 * the aperture droplists are omitted (FIRE echelle spectra have one aperture);
 * "Use each order's own scale curve" (off = IDL) works around the IDL bug that applies the
-  mirror order's xscalelines curve (``fix_scale_order``; harmless with default scales);
+  mirror order's xscalelines curve (``fix_scale_order``; harmless with default scales). Checked by
+  default (owner decision 2026-11-27, PUNCHLIST 52); unchecked with ``fix_idl_bugs=False``
+  (``--idl2019``), which also makes "Auto-fit All Orders" ignore its windows as IDL did (48);
 * closing with Done before Write cancels the telluric correction (nothing is written).
 """
 from __future__ import annotations
@@ -120,8 +122,9 @@ class XtellcorPanel(_StepDialog):
 
     def __init__(self, stdfile, objfile, bmag: float, vmag: float, std=None, obj=None,
                  kernel_choice: xt.KernelChoice | None = None, scale_edit=None, shifts=None, name: str | None = None,
-                 outname: str = "", vega=None, parent=None):
+                 outname: str = "", vega=None, parent=None, fix_idl_bugs: bool = True):
         super().__init__(parent)
+        self.fix_idl_bugs = fix_idl_bugs      # default of the scale-curve box; allshift windows
         self.setWindowTitle("fire_xtellcor" + (f" ({name})" if name else ""))
         stdfile, objfile = Path(stdfile), Path(objfile)
         self.vega = vega or load_vega()
@@ -234,6 +237,7 @@ class XtellcorPanel(_StepDialog):
         self.fix_scale_cb = QCheckBox("Use each order's own scale curve")
         self.fix_scale_cb.setToolTip("IDL applies the mirror order's xscalelines curve (order 31 gets order 11's). "
                                      "Off = IDL behaviour; only matters if line scales were edited.")
+        self.fix_scale_cb.setChecked(self.fix_idl_bugs)      # PUNCHLIST 52: on by default (off with --idl2019)
         bl.addWidget(self.fix_scale_cb)
         b = QPushButton("Construct Telluric Spectra")
         b.clicked.connect(self.construct_tellspec)
@@ -400,7 +404,7 @@ class XtellcorPanel(_StepDialog):
         if not self._need(4):
             return False
         dlg = XfindshiftPanel(self.obj, self.tellspec, self.shifts, self.objorder_dl.currentIndex(),
-                              tel_index=self.tel_index(), parent=self)
+                              tel_index=self.tel_index(), parent=self, allshift_windows=self.fix_idl_bugs)
         if self.run_dialog(dlg):
             self.shifts = np.array(dlg.shifts, dtype=np.float64)
         self.cont = 5                                  # IDL: set even when cancelled
@@ -411,7 +415,8 @@ class XtellcorPanel(_StepDialog):
         """``fire_xtellcor_allshift``."""
         if not self._need(4):
             return False
-        self.shifts = allshift(self.obj.spec, self.obj.orders, self.tellspec, self.shifts)
+        self.shifts = allshift(self.obj.spec, self.obj.orders, self.tellspec, self.shifts,
+                               use_wave_window=self.fix_idl_bugs)
         self.cont = 5
         self.show_shift()
         self.message.setText("Auto-fit shifts: " + " ".join(f"{s:.2f}" for s in self.shifts))
@@ -443,8 +448,10 @@ class FinishPanel(_StepDialog):
 
     HELP = FINISH_HELP
 
-    def __init__(self, tellspec_file, objfile, obj=None, shifts=None, name: str | None = None, parent=None):
+    def __init__(self, tellspec_file, objfile, obj=None, shifts=None, name: str | None = None, parent=None,
+                 fix_idl_bugs: bool = True):
         super().__init__(parent)
+        self.fix_idl_bugs = fix_idl_bugs      # allshift windows (PUNCHLIST 48)
         self.setWindowTitle("FIRE Xtellcor Finish" + (f" ({name})" if name else ""))
         tellspec_file, objfile = Path(tellspec_file), Path(objfile)
         self.init_shifts = shifts
@@ -551,7 +558,7 @@ class FinishPanel(_StepDialog):
             self.error("Spectra not yet loaded.  Please load spectra and try again.")
             return False
         dlg = XfindshiftPanel(self.obj, self.tel.spec, self.shifts, self.objorder_dl.currentIndex(),
-                              tel_index=self.tel_index, parent=self)
+                              tel_index=self.tel_index, parent=self, allshift_windows=self.fix_idl_bugs)
         if self.run_dialog(dlg):
             self.shifts = np.array(dlg.shifts, dtype=np.float64)
         self.show_shift()
@@ -561,7 +568,8 @@ class FinishPanel(_StepDialog):
         if self.tel is None:
             self.error("Spectra not yet loaded.  Please load spectra and try again.")
             return False
-        self.shifts = allshift(self.obj.spec, self.obj.orders, self.tel.spec, self.shifts)
+        self.shifts = allshift(self.obj.spec, self.obj.orders, self.tel.spec, self.shifts,
+                               use_wave_window=self.fix_idl_bugs)
         self.show_shift()
         return True
 

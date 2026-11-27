@@ -289,6 +289,21 @@ def test_panel_vshift_without_override(app):
     assert np.all(s[:, 1] < 3e-3), s[:, 1]
 
 
+@needs_bundle
+def test_panel_idl_bug_defaults(app):
+    """PUNCHLIST 52/48: "Use each order's own scale curve" is checked by default and unchecked with
+    ``fix_idl_bugs=False`` (``--idl2019``), which the main window passes through TelluricInteractive."""
+    from firehose_pyro.gui.telluric_panels import TelluricInteractive, XtellcorPanel
+    pair = "2030_2031"
+    info, std, obj = _spectra(pair)
+    args = (REDUX / "Object" / f"Obj_{pair}.fits", REDUX / "Object" / "Obj_2026.fits", info["bmag"], info["vmag"])
+    p = XtellcorPanel(*args, std=std, obj=obj)
+    assert p.fix_scale_cb.isChecked() and p.fix_idl_bugs
+    q = XtellcorPanel(*args, std=std, obj=obj, fix_idl_bugs=False)
+    assert not q.fix_scale_cb.isChecked()
+    assert TelluricInteractive().fix_idl_bugs and not TelluricInteractive(fix_idl_bugs=False).fix_idl_bugs
+
+
 # ----------------------------------------------------------------- xscalelines
 @needs_bundle
 def test_xscalelines_drag_estimate_cut(app):

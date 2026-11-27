@@ -57,6 +57,9 @@ sep_sky_exp = false        # sky model from a matched SKY exposure
 auto_match_skies = true    # ...matched to the nearest SKY frame in time (no GUI)
 chkobj = 0                 # 0 automated, 1 inspect, 2 interactive, 3 table, 4 reference star
 oh_from_struct = true      # use OH_CAL from the FireStruct
+fix_idl_bugs = true        # fix the known IDL bugs (PUNCHLIST 9, 10, 19, 24, 28); false = reproduce them
+archive_shift = "auto"     # fire_ordermask archive shift (44 + measured drift); 34 = IDL source
+tweak_level = 0.8          # flat-edge tweak threshold (IDL source: 0.9)
 apply_illumflat = true
 helio_mode = "correct"     # or "idl"
 save_global_sky = false    # also write Final/gsky####.fits.gz
@@ -73,7 +76,15 @@ Reproduces the IDL reduction of January 2019 (see `docs/PUNCHLIST.md`): `OH_CAL`
 the struct (the IDL source forces ThAr), archive shift `auto` (44), flat-edge tweak
 level 0.8, the order-11 trace offset 0.05, IDL's heliocentric velocities, gain 1.2, and the
 illumination flat applied to telluric frames but **not** to science frames (that is the only way the
-2019 `Final` images are reproduced bit-exactly).
+2019 `Final` images are reproduced bit-exactly), and the known IDL bugs kept (`fix_idl_bugs = false`).
+
+By default (owner decision 2026-11-27) the known IDL bugs are fixed: slit tilts (full 4×3 surface,
+PUNCHLIST 9, 10), the order-11 template shift in the arc fit (19), the sky breakpoint-spacing creep (24)
+and four extraction bugs (28). In the GUI the same switch (`--idl2019` or `fix_idl_bugs` in `--prefs`)
+also controls the telluric step (stdcombine mask 47, Auto-fit windows 48, SKY not re-multiplied and
+`SHIFTnn` labelled by order 49b/c, each order's own line-scale curve 52) and the combine step (overlap
+sigma, 40). `Tel_*_tellspec.fits` files record the `SHIFTnn` convention in `SHIFTLAB`; files without it
+(IDL) are read with the IDL (index) convention.
 
 ## Output
 

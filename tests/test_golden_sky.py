@@ -69,13 +69,18 @@ def _order_stats(model, ref, ivar, slitmask, slitid, keep=None):
 @pytest.mark.parametrize("fr", ["1026", "2030"])
 def test_telluric_exact(tset, fr):
     sci, ivar, ref, pix = _load(fr)
-    model = sky.fire_skymodel(sci, ivar, pix, tset)
+    model = sky.fire_skymodel(sci, ivar, pix, tset, bkspace_creep=True)      # IDL parity (PUNCHLIST 24)
     sm = slits2mask(tset)
     assert np.all(model[sm == 0] == 0) and np.all(ref[sm == 0] == 0)
     for s in range(1, 22):
         med, p95, fbad = _order_stats(model, ref, ivar, sm, s)
         assert med < 1e-4, (32 - s, med)
         assert p95 < 2e-2 and fbad < 1e-2, (32 - s, p95, fbad)
+    # default (no creep, PUNCHLIST 24): small differences (the creep starts within order 31's two fits)
+    fixed = sky.fire_skymodel(sci, ivar, pix, tset)
+    meds = [_order_stats(fixed, ref, ivar, sm, s)[0] for s in range(1, 22)]
+    print(fr, "no-creep median |delta|/sigma per order:", np.round(meds, 4))
+    assert max(meds) > 1e-3 and max(meds) < 0.2
 
 
 @needs_bundle
@@ -85,10 +90,10 @@ def test_telluric_knife_edge(tset):
     sm = slits2mask(tset)
     edg = sky.slits2x(tset, tol_edg=0).edgmask
     skymask = long_objfind(sci, tset, invvar=ivar, nperslit=1, fwhm=2.5, masks=True).skymask
-    default = sky.skysub(sci, ivar, pix, sm, skymask, edg, bsp=1.0)
+    default = sky.skysub(sci, ivar, pix, sm, skymask, edg, bsp=1.0, bkspace_creep=True)
     assert _order_stats(default, ref, ivar, sm, 14)[0] < 1e-4          # order 18: still exact
     assert _order_stats(default, ref, ivar, sm, 15)[0] > 1e-2          # order 17: knife edge
-    model = sky.skysub(sci, ivar, pix, sm, skymask, edg, bsp=1.0,
+    model = sky.skysub(sci, ivar, pix, sm, skymask, edg, bsp=1.0, bkspace_creep=True,
                        nbkpts_hook=lambda s, which, nb: nb - 1 if (s, which) == (15, "sky") else nb)
     for s in range(1, 22):
         med, p95, fbad = _order_stats(model, ref, ivar, sm, s)
@@ -102,9 +107,9 @@ def test_science_global_vs_ext2(tset):
     IDL kept the global sky there in orders 31-29; elsewhere ext 2 is the local sky.
     """
     sci, ivar, ref, pix, objimg, prof = _load("3050", (0, 1, 2, 3, 5, 7))
-    model = sky.fire_skymodel(sci, ivar, pix, tset)
+    model = sky.fire_skymodel(sci, ivar, pix, tset, bkspace_creep=True)
     sm = slits2mask(tset)
-    far = (prof == 0) & (np.abs(objimg) * np.sqrt(ivar) < 0.1)
+    far =(prof == 0) & (np.abs(objimg) * np.sqrt(ivar) < 0.1)
     for s in (1, 2, 3):
         assert _order_stats(model, ref, ivar, sm, s, far)[0] < 1e-3
     for s in range(4, 22):

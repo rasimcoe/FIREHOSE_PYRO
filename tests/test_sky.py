@@ -95,10 +95,10 @@ def test_bkspace_creep(monkeypatch):
     img, ivar, pix, slitmask, _ = _tilted_frame()
     two = np.where(slitmask > 0, 1, 0).astype(np.int16)
     two[:, 31:] *= 2
-    sky.skysub(img, ivar, pix, two, bsp=1.0)
+    sky.skysub(img, ivar, pix, two, bsp=1.0, bkspace_creep=True)          # IDL (--idl2019)
     assert seen[0] == 1.0 and all(b2 >= b1 for b1, b2 in zip(seen, seen[1:], strict=False)) and seen[-1] > 1.0
     seen.clear()
-    sky.skysub(img, ivar, pix, two, bsp=1.0, bkspace_creep=False)
+    sky.skysub(img, ivar, pix, two, bsp=1.0)                              # default: no creep (PUNCHLIST 24)
     assert set(seen) == {1.0}
 
 

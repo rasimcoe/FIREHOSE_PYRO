@@ -52,11 +52,13 @@ IDL behaviour kept on purpose
   masking because of order flexure"; with a tolerance of 0 the edge mask is
   (essentially) empty, so no edge pixels are actually excluded.
 * ``bsp = 1.0`` (fire_skymodel), not the ``long_skysub`` default of 0.6.
-* **bkspace creep (IDL side effect, kept; flag ``bkspace_creep``):** idlutils
-  ``bspline_bkpts`` overwrites its ``bkspace`` keyword with the realised spacing
-  ``range/(nbkpts-1)``; IDL passes ``bsp`` by reference through ``long_skysub``, so it grows
-  at every call (two per order) and the last orders are fit with ~1% coarser breakpoints
-  than requested. Without this, orders 29-11 of every frame differ from IDL by ~0.03 sigma.
+* **bkspace creep (IDL side effect; fixed by default, owner decision 2026-11-27, PUNCHLIST 24;
+  flag ``bkspace_creep``):** idlutils ``bspline_bkpts`` overwrites its ``bkspace`` keyword with
+  the realised spacing ``range/(nbkpts-1)``; IDL passes ``bsp`` by reference through
+  ``long_skysub``, so it grows at every call (two per order) and the last orders are fit with
+  ~1% coarser breakpoints than requested. ``bkspace_creep=False`` (default) uses the requested
+  spacing for every order; ``True`` (``--idl2019``, golden tests) reproduces IDL. Without the
+  creep, orders 29-11 of every frame differ from IDL by ~0.03 sigma.
 * Because of the creep, ``long(range/bkspace)`` is often within float32 rounding of an
   integer. IDL evaluated it from its float64 ``piximg`` (only a float32 copy survives in
   ``Final`` ext 3), so in 0-4 orders per frame the IDL breakpoint count differs by one from
@@ -244,7 +246,7 @@ def bspline_longslit(xdata, ydata, invvar, fullbkpt, nord: int = 4, upper: float
 def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask: np.ndarray,
            skymask: np.ndarray | None = None, edgmask: np.ndarray | None = None, bsp: float = 0.6,
            shiftpix: float = 0.0, islit: int | None = None, sigrej: float = 3.0,
-           check: Callable | None = None, bkspace_creep: bool = True,
+           check: Callable | None = None, bkspace_creep: bool = False,
            nbkpts_hook: Callable | None = None, state: dict | None = None) -> np.ndarray:
     """Port of xidl ``long_skysub`` and ``Extract/fire_skyshift.pro`` (``shiftpix`` != 0).
 
@@ -256,7 +258,7 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
     for every pixel of the slit. Returns a float32 ``[ny, nx]`` sky image.
     ``check(slitid, wsky, sky, yfit)`` replaces the IDL ``/CHK`` plot.
 
-    ``bkspace_creep`` (default True, IDL parity): idlutils ``bspline_bkpts`` writes the
+    ``bkspace_creep`` (default False; True = IDL parity): idlutils ``bspline_bkpts`` writes the
     realised breakpoint spacing ``range/(nbkpts-1)`` (>= the request) back into its
     ``bkspace`` keyword, which IDL passes by reference, so ``bsp`` grows a little at
     every call (two per slit) and later orders get coarser breakpoints (about +1% by
@@ -342,7 +344,8 @@ def _bkpts(x, bsp, hook, slitid, which):
 def fire_skymodel(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray,
                   tset_slits: tuple[TraceSet, TraceSet], shiftpix: float = 0.0,
                   skymask: np.ndarray | None = None, objfind: Callable | None = None,
-                  bsp: float = 1.0, fwhm: float = 2.5, check: Callable | None = None) -> np.ndarray:
+                  bsp: float = 1.0, fwhm: float = 2.5, check: Callable | None = None,
+                  bkspace_creep: bool = False) -> np.ndarray:
     """Port of ``Extract/fire_skymodel.pro`` (``fire_skymodel``): global b-spline sky model, float32 ``[ny, nx]``.
 
     Object pixels are masked with ``findobj.long_objfind(nperslit=1, fwhm=2.5)``'s sky mask
@@ -350,7 +353,8 @@ def fire_skymodel(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray,
     return an object with a ``skymask`` attribute, or pass ``skymask`` directly).
     ``shiftpix`` != 0 selects the ``fire_skyshift`` evaluation. The ``tweak_skymask`` hack
     (hard-wired off) and the ``DATA=`` file-reading interface are not ported.
-    ``check(slitid, wsky, sky, yfit)`` replaces ``/CHK``.
+    ``check(slitid, wsky, sky, yfit)`` replaces ``/CHK``. ``bkspace_creep=True`` reproduces IDL's
+    breakpoint-spacing creep (module docstring; default False).
     """
     if skymask is None:
         if objfind is None:
@@ -361,7 +365,7 @@ def fire_skymodel(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray,
     slitmask = slits2mask(tset_slits)
     edgmask = slits2x(tset_slits, tol_edg=0).edgmask      # "aggressive edge masking" (TOL_EDG = 0)
     return skysub(sciimg, sciivar, piximg, slitmask, skymask, edgmask, bsp=bsp,
-                  shiftpix=shiftpix if shiftpix else 0.0, check=check)
+                  shiftpix=shiftpix if shiftpix else 0.0, check=check, bkspace_creep=bkspace_creep)
 
 
 # --------------------------------------------------------------------------------------

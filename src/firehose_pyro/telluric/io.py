@@ -85,21 +85,32 @@ class TellSpec:
         return self.stop - np.arange(self.stop - self.start + 1)
 
 
-def fire_readspec(path: str | Path) -> TellSpec:
-    """Port of ``fire_readspec.pro`` for ``*_tellspec.fits``.
+#: Header keyword recording how ``SHIFTnn`` is labelled: ``'ORDER'`` (port default since
+#: 2026-11-27: ``SHIFTnn`` is the shift of order nn) or ``'INDEX'`` (IDL: ``SHIFT<start+i>``
+#: holds the shift of the i-th order in the file). Absent (IDL products) means ``'INDEX'``.
+SHIFT_LABEL_KEY = "SHIFTLAB"
 
-    ``shifts[i] = SHIFT<start+i>``. Note the IDL labelling bug (``fire_xtellcor_writefile``):
-    ``SHIFTnn`` is written as ``shift[nn-start]``, i.e. ``SHIFT11`` holds the shift of the
-    *first* order in the file (order 31), not of order 11. Reading back with the same index
-    convention (as ``fire_xtellcor_finish`` does) undoes it, so ``shifts[i]`` belongs to
-    ``spec[i]``.
+
+def fire_readspec(path: str | Path) -> TellSpec:
+    """Port of ``fire_readspec.pro`` for ``*_tellspec.fits``; ``shifts[i]`` belongs to ``spec[i]``.
+
+    Reads both labelling conventions of the ``SHIFTnn`` keywords (:data:`SHIFT_LABEL_KEY`):
+
+    * ``'INDEX'`` (IDL ``fire_xtellcor_writefile``; assumed when the keyword is absent):
+      ``SHIFTnn`` is written as ``shift[nn-start]``, i.e. ``SHIFT11`` holds the shift of the
+      *first* order in the file (order 31), not of order 11. Reading back with the same index
+      convention (as ``fire_xtellcor_finish`` does) undoes it: ``shifts[i] = SHIFT<start+i>``.
+    * ``'ORDER'`` (port default, PUNCHLIST 49c): ``SHIFTnn`` is the shift of order nn; the
+      file's orders run ``stop, stop-1, ...``, so ``shifts[i] = SHIFT<stop-i>``.
     """
     with fits.open(path, memmap=False) as h:
         spec = np.asarray(h[0].data, dtype=F32)
         hdr = h[0].header.copy()
     start, stop = int(hdr["START"]), int(hdr["STOP"])
     norders = int(hdr["NORDERS"])
-    shifts = np.array([float(hdr.get(f"SHIFT{start + i}", 0.0)) for i in range(norders)], dtype=F32)
+    by_order = str(hdr.get(SHIFT_LABEL_KEY, "INDEX")).strip().upper() == "ORDER"
+    keys = [f"SHIFT{stop - i}" if by_order else f"SHIFT{start + i}" for i in range(norders)]
+    shifts = np.array([float(hdr.get(k, 0.0)) for k in keys], dtype=F32)
     return TellSpec(spec, hdr, start, stop, shifts, float(hdr.get("AIRMASS", 0.0)))
 
 
@@ -137,8 +148,14 @@ def tellspec_history(stdfile: str, stdname: str, bmag: float, vmag: float, vshif
 
 def tellspec_header(tellspec: np.ndarray, name: str, start: int, stop: int, grism: str, stdairmass: float,
                     dairmass: float, shifts, history: list[str], units: str = "ergs s-1 cm-2 A-1",
-                    nytitle: str = "!5f!D!7k!N!5 (ergs s!E-1!N cm!E-2!N !5!sA!r!u!9 %!5!n!E-1!N") -> fits.Header:
-    """FITS header of ``fire_xtellcor_writefile`` for ``<name>_tellspec.fits`` (also reused for ``<name>.fits``)."""
+                    nytitle: str = "!5f!D!7k!N!5 (ergs s!E-1!N cm!E-2!N !5!sA!r!u!9 %!5!n!E-1!N",
+                    label_by_order: bool = True) -> fits.Header:
+    """FITS header of ``fire_xtellcor_writefile`` for ``<name>_tellspec.fits`` (also reused for ``<name>.fits``).
+
+    ``label_by_order`` (default True, PUNCHLIST 49c): ``SHIFTnn`` = shift of order nn (``shifts[i]``
+    belongs to order ``stop - i``) and ``SHIFTLAB = 'ORDER'``; False reproduces IDL's index labels
+    (``SHIFT<start+i> = shifts[i]``) and writes ``SHIFTLAB = 'INDEX'``. :func:`fire_readspec` reads both.
+    """
     hdr = fits.PrimaryHDU(np.asarray(tellspec, dtype=F32)).header
     hdr["IRAFNAME"] = (f"{name}_tellspec.fits", "")
     hdr["ORDERS"] = (f"{start},{stop}", "Range of order numbers")
@@ -153,9 +170,12 @@ def tellspec_header(tellspec: np.ndarray, name: str, start: int, stop: int, gris
     hdr["XUNITS"] = ("Angstroms", "X units")
     hdr["XTITLE"] = ("!7k!5 (Angstroms)", "IDL X Title")
     hdr["YUNITS"] = (units.replace(" ", "") + "/DNs-1", " Units of the Y axis")
-    # IDL quirk: SHIFT<start+i> holds shift[i] (index order 31..11), see fire_readspec.
-    for i, order in enumerate(range(start, stop + 1)):
+    for i in range(stop - start + 1):
+        # IDL quirk (label_by_order=False): SHIFT<start+i> holds shift[i] (index order 31..11)
+        order = stop - i if label_by_order else start + i
         hdr[f"SHIFT{order}"] = (float(np.float32(shifts[i])), "")
+    hdr[SHIFT_LABEL_KEY] = ("ORDER" if label_by_order else "INDEX",
+                            "SHIFTnn: ORDER=order nn, INDEX=nn-START")
     hdr["YTITLE"] = (nytitle + " / DN s!U-1!N)", "IDL Y title")
     for line in history:
         hdr.add_history(line)

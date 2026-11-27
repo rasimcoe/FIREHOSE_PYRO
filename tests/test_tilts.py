@@ -23,15 +23,18 @@ def _synthetic_slits(nslit=21):
     return SlitSet(coeff=c)
 
 
-def _synthetic_arc(slits, seed=1, nlines=22, amp=3000.0, sigma=1.3, bkg=20.0, noise=4.0):
+def _synthetic_arc(slits, seed=1, nlines=22, amp=3000.0, sigma=1.3, bkg=20.0, noise=4.0, nlines_last=None):
     rng = np.random.default_rng(seed)
     left, right = slits.edges()
     img = np.full((NY, NY), bkg, dtype=np.float64)
     cols = np.arange(NY)
     for k in range(slits.nslit):
         xc = 0.5 * (left[:, k] + right[:, k])
-        pos = np.sort(rng.uniform(60, 1990, nlines))
-        amps = amp * rng.uniform(0.5, 1.5, nlines)
+        nl = nlines_last if (nlines_last is not None and k == slits.nslit - 1) else nlines
+        pos = np.sort(rng.uniform(60, 1990, nl))
+        if nl < 6:
+            pos = np.linspace(300, 1700, nl)
+        amps = amp * rng.uniform(0.5, 1.5, nl)
         for p, a in zip(pos, amps, strict=True):
             j0 = int(p)
             rows = np.arange(max(j0 - 25, 0), min(j0 + 26, NY))
@@ -84,13 +87,30 @@ def test_wpix2image_bug_flag_changes_only_cubic_t():
     c[:, 1, 1] = -5.0
     c[:, 3, 0] = 2.0       # cubic in t: dropped by IDL's long_wpix2image
     ts = tilts.TiltSet(coeff2d=c)
-    a = tilts.wpix2image(ts, sl)
-    b = tilts.wpix2image(ts, sl, fix_wpix2image_bug=True)
+    a = tilts.wpix2image(ts, sl, fix_wpix2image_bug=False)     # IDL bug
+    b = tilts.wpix2image(ts, sl)                                # default: fixed (PUNCHLIST 9)
     m = tilts.slits2mask(sl) > 0
     rows = np.repeat(np.arange(NY)[:, None], NY, axis=1)[m]
     t = 2.0 * rows / 2047.0 - 1.0
     p3 = 0.5 * (5 * t**3 - 3 * t)
     np.testing.assert_allclose(b[m] - a[m], 2.0 * p3, atol=1e-6)
+
+
+def _ncoef(c):
+    """(n_t, n_y) of a coeff2d[i_t, j_y] block (highest nonzero index + 1)."""
+    return (int(np.flatnonzero(np.abs(c).sum(axis=1)).max()) + 1, int(np.flatnonzero(np.abs(c).sum(axis=0)).max()) + 1)
+
+
+def test_global_ncoeff_flag():
+    """PUNCHLIST 10: the narrowest order has only 3 lines, so its per-slit fit falls back to
+    ncoeff = 2. IDL (``fix_global_ncoeff=False``) then fits *every* order's global surface with
+    3 t x 2 y terms; the default gives each order its own (4 x 3, and 3 x 2 for the last)."""
+    sl = _synthetic_slits()
+    arc = _synthetic_arc(sl, nlines_last=3)
+    fixed = tilts.wavepix(arc, sl, only_slits=np.arange(1, 22))
+    idl = tilts.wavepix(arc, sl, only_slits=np.arange(1, 22), fix_global_ncoeff=False)
+    assert [_ncoef(c) for c in idl.coeff2d] == [(3, 2)] * 21
+    assert [_ncoef(c) for c in fixed.coeff2d] == [(4, 3)] * 20 + [(3, 2)]
 
 
 # ---------------------------------------------------------------------------

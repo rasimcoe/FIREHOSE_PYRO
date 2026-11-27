@@ -13,6 +13,8 @@ hard-coded positions found).
 
 ## 2. Quick decisions: IDL bugs with a fix already behind a flag
 Recommendation: **fix all by default**; `--idl2019` keeps the bugs.
+**Done 2026-11-27** (owner decision; branch `punchlist-defaults`): 9, 10, 19, 24, 28, 40, 47, 48, 49b/c, 52
+fixed by default; group 3 items 5 (archive shift `auto`) and 14 (tweak 0.8) set as defaults.
 | # | Bug | Effect of fixing |
 |---|---|---|
 | 9 | `long_wpix2image` drops cubic tilt terms | tilt maps change slightly; re-check sky residuals |

@@ -13,10 +13,11 @@ pixels), and
   free spectral range beyond the blaze limits ``cnst/(m +- 0.5)``,
   ``cnst = 2/(54.49/1000) * sin(46 deg) * 1e4 * 0.9875``.
 
-  Note (IDL as is): the sigma formula is ``sqrt(sum(w^2 var)/sum(w^2))``, not the variance
-  of the weighted mean ``sqrt(sum(w^2 var))/sum(w)``; for two equal-variance pixels it
-  gives sigma, not sigma/sqrt(2). Reproduced by default; ``fix_overlap_sigma=True`` uses
-  ``sqrt(sum(w^2 var))/sum(w)`` instead (flagged to the owner).
+  Deviation (IDL bug fixed by default, owner decision 2026-11-27, PUNCHLIST 40): IDL's sigma
+  formula is ``sqrt(sum(w^2 var)/sum(w^2))``, not the sigma of the weighted mean
+  ``sqrt(sum(w^2 var))/sum(w)``; for two equal-variance pixels it gives sigma, not
+  sigma/sqrt(2). ``fix_overlap_sigma=True`` (default) uses ``sqrt(sum(w^2 var))/sum(w)``;
+  ``False`` (``--idl2019`` GUI, golden tests) reproduces IDL.
 
 Good pixels: ``wave > 100``, ``var > 0``, ``fx != 0``. The output spans the first to the
 last grid point that has a good pixel within 0.02 A. With ``/ZERO`` (as
@@ -106,7 +107,7 @@ def onedspec_header(cards: list[str] | None, sigfile: str, nflux: int) -> list[s
 
 
 def fire_1dspec(spec: FSpec, outfile=None, sigfile=None, hdr: fits.Header | list[str] | None = None, zero: bool = True,
-                add: bool = False, fix_overlap_sigma: bool = False) -> Spec1D:
+                add: bool = False, fix_overlap_sigma: bool = True) -> Spec1D:
     """Port of ``Flux/fire_1dspec.pro`` (``/REBIN`` and ``/CHK`` not ported: unused by the combine path).
 
     Writes ``outfile`` (flux) and ``sigfile`` (sigma) as float32 primary images when given.

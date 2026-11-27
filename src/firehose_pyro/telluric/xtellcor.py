@@ -22,17 +22,27 @@ products:
 
 * order bookkeeping is by *index* (orders 31..11 in file order), not by ``match`` on order
   numbers ("jjb hack"); kernels are built for every order of the standard;
-* ``_contellspec`` passes ``scales[*, norders-1-z]`` to ``telluric``: the scale curve of the
-  mirror order (order 31 gets order 11's curve). Harmless with the default constant scales;
-  ``fix_scale_order=True`` uses the order's own curve;
-* ``SHIFTnn`` header keywords are labelled ``start+index`` (see :func:`io.fire_readspec`);
 * ``fire_xtellcor_finish_tellcor`` computes the error with the *corrected* flux
   (``obj[*,2] = sqrt(t^2 e^2 + (t f)^2 te^2)``) whereas ``_writefile`` uses the uncorrected
   flux. ``fix_finish_error=True`` uses the ``_writefile`` formula. (Since the correction is
   ~1e-17 in flux units, IDL's version effectively drops the telluric-error term; measured on
   Obj_2027: SIG lower by 0.02% median.)
-* both writers multiply the object structure's ``SKY`` by the correction every time they run
-  (re-running accumulates); ``WAVE`` is rewritten as ``float32(wave/1e4)*1e4``.
+* ``WAVE`` is rewritten as ``float32(wave/1e4)*1e4``.
+
+Deviations: IDL bugs fixed by default (owner decision 2026-11-27); the ``fix_*`` flags set to
+False (``fire_telluric(fix_idl_bugs=False)``, ``--idl2019`` GUI, golden tests) reproduce IDL:
+
+* (PUNCHLIST 52) ``_contellspec`` passes ``scales[*, norders-1-z]`` to ``telluric``: the scale
+  curve of the mirror order (order 31 gets order 11's curve). Harmless with the default
+  constant scales. ``fix_scale_order=True`` (default) uses the order's own curve;
+* (49b) both writers multiply the object structure's ``SKY`` by the correction every time they
+  run, so re-running on a corrected file accumulates. ``fix_sky=True`` (default) sets
+  ``SKY = SKY_CTS * correction`` (``SKY_CTS`` holds the uncorrected extracted sky), which is
+  idempotent;
+* (49c) ``SHIFTnn`` header keywords are labelled ``start+index`` (``SHIFT11`` holds order 31).
+  ``label_by_order=True`` (default) labels them by order number and records ``SHIFTLAB =
+  'ORDER'``; :func:`io.fire_readspec` reads both conventions;
+* (48) "Auto-fit All Orders" uses its wavelength windows (:func:`shift.allshift`).
 
 Port addition (punch list 50): :func:`write_products` records the xconkern choice and the
 xscalelines state in the tellspec header (:data:`CHOICE_KEYWORDS`: ``KCMETHOD``, ``KCORDER``,
@@ -208,7 +218,7 @@ def build_kernels(std: tio.Spectrum, choice: KernelChoice, vega: VegaModel) -> t
 
 
 def construct_tellspec(std: tio.Spectrum, objorders, bmag: float, vmag: float, kernels, scales: np.ndarray,
-                       cutreg, vshift: float, vega: VegaModel, fix_scale_order: bool = False):
+                       cutreg, vshift: float, vega: VegaModel, fix_scale_order: bool = True):
     """``fire_xtellcor_contellspec``: telluric correction (and convolved Vega) for every order.
 
     Returns ``(tellspec, vegaspec)`` shaped ``(norders, 3, npix)``. Units: ``ergs s-1 cm-2 A-1``
@@ -264,18 +274,21 @@ def correct_spectrum(tellspec, obj_spec, shifts, tel_index=None, finish_error: b
     return corspec, nn
 
 
-def update_objstruct(obj: np.ndarray, corspec, nnflux) -> np.ndarray:
+def update_objstruct(obj: np.ndarray, corspec, nnflux, fix_sky: bool = True) -> np.ndarray:
     """Write the corrected spectrum back into the FIRE object structure (both IDL writers).
 
-    ``WAVE = corspec_wave*1e4`` (float32), ``FLUX``, ``SIG``, ``SKY *= correction``,
-    ``NOSIG = sqrt(NOVAR)*correction``.
+    ``WAVE = corspec_wave*1e4`` (float32), ``FLUX``, ``SIG``, ``SKY``, ``NOSIG = sqrt(NOVAR)*correction``.
+    ``fix_sky`` (default True): ``SKY = SKY_CTS*correction`` (idempotent; rows whose ``SKY_CTS`` is
+    all zero fall back to ``SKY``); False: IDL's ``SKY *= correction`` (accumulates on re-runs).
     """
     out = obj.copy()
+    has_cts = fix_sky and "SKY_CTS" in out.dtype.names
     for i in range(len(out)):
         out["WAVE"][i] = (corspec[i, 0].astype(F32) * F32(10000.0)).astype(np.float64)
         out["FLUX"][i] = corspec[i, 1]
         out["SIG"][i] = corspec[i, 2]
-        out["SKY"][i] = (out["SKY"][i] * nnflux[i]).astype(F32)
+        base = out["SKY_CTS"][i] if has_cts and np.any(out["SKY_CTS"][i] != 0) else out["SKY"][i]
+        out["SKY"][i] = (base * nnflux[i]).astype(F32)
         out["NOSIG"][i] = (np.sqrt(out["NOVAR"][i].astype(F32)) * nnflux[i]).astype(F32)
     return out
 
@@ -299,12 +312,14 @@ class XtellcorResult:
 
 def xtellcor(std: tio.Spectrum, obj: tio.Spectrum, bmag: float, vmag: float, kernel_choice: KernelChoice,
              shifts=None, auto_shift: bool = False, scale_edit: Callable | None = None, vega: VegaModel | None = None,
-             kernel_result: KernelResult | None = None, kernels=None, fix_scale_order: bool = False,
-             shift_callback: Callable | None = None) -> XtellcorResult:
+             kernel_result: KernelResult | None = None, kernels=None, fix_scale_order: bool = True,
+             shift_callback: Callable | None = None, allshift_windows: bool = True) -> XtellcorResult:
     """Headless ``fire_xtellcor``: steps 1-5 with explicit choices.
 
     ``shifts``: per object order (index order); default zeros (IDL initial value).
-    ``auto_shift``: run "Auto-fit All Orders" (``fire_xtellcor_allshift``) from ``shifts``.
+    ``auto_shift``: run "Auto-fit All Orders" (``fire_xtellcor_allshift``) from ``shifts``,
+    with its wavelength windows (``allshift_windows=False``: IDL's whole-order search).
+    ``fix_scale_order=False``: IDL's mirror-order line-scale curve (module docstring).
     ``shift_callback(tellspec, obj_spec, shifts) -> shifts`` stands in for "Get Shift".
     ``scale_edit``: see :func:`scalelines.xscalelines`. ``kernel_result``/``kernels`` bypass
     step 2 (e.g. kernels recovered from a golden product).
@@ -320,7 +335,7 @@ def xtellcor(std: tio.Spectrum, obj: tio.Spectrum, bmag: float, vmag: float, ker
                                             fix_scale_order=fix_scale_order)
     sh = np.zeros(obj.norders) if shifts is None else np.asarray(shifts, dtype=np.float64)
     if auto_shift:
-        sh = allshift(obj.spec, obj.orders, tellspec, sh)
+        sh = allshift(obj.spec, obj.orders, tellspec, sh, use_wave_window=allshift_windows)
     if shift_callback is not None:
         sh = np.asarray(shift_callback(tellspec, obj.spec, sh), dtype=np.float64)
     # IDL _writefile: skip object orders absent from the standard, else use tellspec[*,*,i] (same index).
@@ -358,11 +373,13 @@ def finish(tellspec_file: str | Path, obj: tio.Spectrum, shifts=None, fix_finish
 
 
 def write_products(outdir: str | Path, name: str, result: XtellcorResult, stdfile: str, stdname: str, grism: str,
-                   bmag: float, vmag: float, obj_path_in: str | Path, obj_path_out: str | Path | None = None):
+                   bmag: float, vmag: float, obj_path_in: str | Path, obj_path_out: str | Path | None = None,
+                   fix_sky: bool = True, label_by_order: bool = True):
     """``fire_xtellcor_writefile``: ``<name>_tellspec.fits``, ``<name>.fits`` and the corrected object file.
 
     ``obj_path_in``: the science object structure (IDL rewrites it in place; here
-    ``obj_path_out`` defaults to the same path *inside* ``outdir``).
+    ``obj_path_out`` defaults to the same path *inside* ``outdir``). ``fix_sky``/``label_by_order``:
+    see the module docstring (False = IDL).
     """
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -370,12 +387,12 @@ def write_products(outdir: str | Path, name: str, result: XtellcorResult, stdfil
     hist = tio.tellspec_history(stdfile, stdname, bmag, vmag, result.vshift, "Deconvolution",
                                 result.kernel.maxdev, result.kernel.rmsdev)
     hdr = tio.tellspec_header(result.tellspec, name, start, stop, grism, result.std.airmass, result.dairmass,
-                              result.shifts, hist)
+                              result.shifts, hist, label_by_order=label_by_order)
     record_choices(hdr, result)
     tio.write_image(outdir / f"{name}_tellspec.fits", result.tellspec, hdr)
     tio.write_image(outdir / f"{name}.fits", result.corspec, hdr)
     obj, ohdr = objstruct.read(obj_path_in)
-    new = update_objstruct(obj, result.corspec, result.nnflux)
+    new = update_objstruct(obj, result.corspec, result.nnflux, fix_sky=fix_sky)
     ohdr = ohdr.copy()
     ohdr.add_history("------------------------")
     for line in hist:
@@ -396,10 +413,12 @@ def record_choices(hdr: fits.Header, result: XtellcorResult) -> fits.Header:
     return hdr
 
 
-def write_finish(obj_path_in, corspec, nnflux, tel: tio.TellSpec, obj_path_out) -> None:
-    """``fire_xtellcor_finish_tellcor`` output: the corrected object structure with the telluric HISTORY."""
+def write_finish(obj_path_in, corspec, nnflux, tel: tio.TellSpec, obj_path_out, fix_sky: bool = True) -> None:
+    """``fire_xtellcor_finish_tellcor`` output: the corrected object structure with the telluric HISTORY.
+
+    ``fix_sky=False``: IDL's accumulating ``SKY *= correction`` (module docstring)."""
     obj, ohdr = objstruct.read(obj_path_in)
-    new = update_objstruct(obj, corspec, nnflux)
+    new = update_objstruct(obj, corspec, nnflux, fix_sky=fix_sky)
     ohdr = ohdr.copy()
     ohdr.add_comment("------------------------")
     for line in tel.hdr.get("HISTORY", []):

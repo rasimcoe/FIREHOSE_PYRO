@@ -64,10 +64,13 @@ def _idl_ave_fwhm(idl):
 _cache = {}
 
 
-def _run(frame):
-    if frame in _cache:
-        return _cache[frame]
-    arc, std, orders = CASES[frame]
+def _run(frame, fix_idl_bugs=False, orders=None):
+    """IDL parity runs use ``fix_idl_bugs=False`` (the default port behaviour fixes PUNCHLIST 28)."""
+    key = (frame, fix_idl_bugs, None if orders is None else tuple(orders))
+    if key in _cache:
+        return _cache[key]
+    arc, std, case_orders = CASES[frame]
+    orders = case_orders if orders is None else orders
     fin = ex.read_final(REDUX / "Final" / f"f{frame}.fits.gz")
     wave = np.power(np.float32(10), fits.getdata(REDUX / "Arcs" / f"ArcImg{arc}.fits.gz").astype(np.float32))
     ts = tuple(tracesets_from_table(fits.getdata(REDUX / "Flat" / "Orders_3010.fits", 1)))
@@ -77,9 +80,9 @@ def _run(frame):
     helio = float(hdr.pop("HELIO"))
     res = ex.fire_echextobj(fin["sciimg"], fin["sciivar"], hdr, fin["skyimage"], fin["piximg"], wave, ts, obj,
                             std=std, helio_kms=helio, ave_fwhm=None if std else _idl_ave_fwhm(idl), orders=orders,
-                            progress=lambda m: None)
-    _cache[frame] = (res, idl, fin, orders if orders is not None else list(range(21)))
-    return _cache[frame]
+                            progress=lambda m: None, fix_idl_bugs=fix_idl_bugs)
+    _cache[key] = (res, idl, fin, orders if orders is not None else list(range(21)))
+    return _cache[key]
 
 
 def _order_stats(res, idl, q):
@@ -149,6 +152,38 @@ def test_ave_fwhm_prepass():
     assert res.ave_fwhm == pytest.approx(_idl_ave_fwhm(idl), rel=1e-4)
     res, idl, _, _ = _run("3050")
     assert res.ave_fwhm == pytest.approx(_idl_ave_fwhm(idl), rel=0.015)
+
+
+@needs_bundle
+def test_default_fixes_extraction_bugs():
+    """PUNCHLIST 28 (a, c, d): with the default ``fix_idl_bugs=True`` order 11 of the faint quasar keeps the
+    measured FWHM instead of IDL's stale 16.45 px, Final ext 7 holds every extracted order's profile, and
+    the spectra stay close to IDL in the orders the bugs don't touch."""
+    orders = [20, 9, 15]                                   # order 11 extracted *before* others (S/N order)
+    idl_res, idl, _, _ = _run("3050", fix_idl_bugs=False, orders=orders)
+    res, _, _, _ = _run("3050", fix_idl_bugs=True, orders=orders)
+    assert idl_res.objstr["FWHM"][20] == pytest.approx(16.45, abs=1e-3)      # IDL bug reproduced
+    assert abs(res.objstr["FWHM"][20] - 16.45) > 1.0
+    omask = ex.fire_ordermask(tuple(tracesets_from_table(fits.getdata(REDUX / "Flat" / "Orders_3010.fits", 1))),
+                              fsr=True)
+    for q in orders:
+        assert np.any(res.prof_img[omask == 31 - q] != 0), q
+    assert sum(np.any(idl_res.prof_img[omask == 31 - q] != 0) for q in orders) == 1
+    for q in (9, 15):
+        s = _order_stats(res, idl, q)
+        print("fixed vs IDL", 31 - q, s)
+        assert abs(s["ratio"]) < 0.05
+
+
+@needs_bundle
+def test_default_fixes_boxcar_weights():
+    """PUNCHLIST 28b: the boxcar (telluric) extraction rebins the end-pixel-weighted flux by default, which
+    lowers the flux slightly (fractional aperture ends) relative to IDL's unweighted sum."""
+    res, idl, _, _ = _run("1026", fix_idl_bugs=True, orders=[5, 10])
+    for q in (5, 10):
+        s = _order_stats(res, idl, q)
+        print("boxcar fixed vs IDL", 31 - q, s)
+        assert -0.2 < s["ratio"] < 0.0
 
 
 @needs_bundle

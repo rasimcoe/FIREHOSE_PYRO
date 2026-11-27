@@ -18,7 +18,8 @@ class TelluricInteractive:
     i.e. when already on the GUI thread). ``dialog_driver`` (tests) is handed to the main panels.
     """
 
-    def __init__(self, parent=None, bridge=None, dialog_driver: Callable | None = None):
+    def __init__(self, parent=None, bridge=None, dialog_driver: Callable | None = None, fix_idl_bugs: bool = True):
+        self.fix_idl_bugs = fix_idl_bugs     # False (--idl2019): panels default to the IDL behaviour
         self.parent = parent
         self.bridge = bridge
         self.dialog_driver = dialog_driver
@@ -51,7 +52,8 @@ class TelluricInteractive:
 
         def run():
             dlg = XtellcorPanel(stdfile, objfile, bmag, vmag, std=std, obj=obj, kernel_choice=kernel_choice,
-                                scale_edit=scale_edit, shifts=shifts, name=name, outname=outname, parent=self.parent)
+                                scale_edit=scale_edit, shifts=shifts, name=name, outname=outname, parent=self.parent,
+                                fix_idl_bugs=self.fix_idl_bugs)
             return dlg.xt_result if self._run(dlg) else None
         return self._call(run)
 
@@ -59,6 +61,7 @@ class TelluricInteractive:
         from .xtellcor import FinishPanel
 
         def run():
-            dlg = FinishPanel(tellspec_file, objfile, obj=obj, shifts=shifts, name=name, parent=self.parent)
+            dlg = FinishPanel(tellspec_file, objfile, obj=obj, shifts=shifts, name=name, parent=self.parent,
+                              fix_idl_bugs=self.fix_idl_bugs)
             return dlg.shifts if self._run(dlg) else None
         return self._call(run)

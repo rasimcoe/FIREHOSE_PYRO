@@ -29,12 +29,19 @@ Axis order: images are numpy ``[y, x]`` in the processed orientation
 (``np.rot90(raw)``); spectral pixels run along axis 0. ``sv_aspec`` is
 ``[order_index, pixel]`` (IDL ``sv_aspec[pixel, order_index]``).
 
-Kept IDL behavior (flagged for the owner; ``fix_idl_bugs=True`` changes it)
--------------------------------------------------------------------------
+Deviation: IDL bug fixed by default (owner decision 2026-11-27, PUNCHLIST 19)
+-----------------------------------------------------------------------------
 * f_fitpixarc compares the order-11 template shift against
   ``median(svshft[*,1])`` before ``svshft`` has been filled, so the order-11
   shift is always replaced by -999 pixels before the median over orders is
-  taken. This only biases the median by one rank.
+  taken (biasing the median by one rank). ``fix_idl_bugs=True`` (default) does
+  what the check evidently meant (and did when ``svshft`` was still filled
+  inside the loop): order 11's shift is replaced by the median shift of the
+  other orders only if it differs from it by more than 2 pixels.
+  ``fix_idl_bugs=False`` (``--idl2019``, golden tests) reproduces IDL.
+
+Kept IDL behavior (flagged for the owner)
+-----------------------------------------
 
 * The line search window is ``floor(xguess-5) .. floor(xguess+5)-1`` around
   ``xguess = template_pix + shift``, so a change of the shift by a few
@@ -376,7 +383,7 @@ def _crossarc(guess: ArcSolution, cur_aspec: np.ndarray, satur: float = 30000.0)
     return guess_spec, gfits
 
 
-def _template_shift(sv_aspec, guess_spec, guess_ordr, orders, mxshft=100, fix_idl_bugs=False):
+def _template_shift(sv_aspec, guess_spec, guess_ordr, orders, mxshft=100, fix_idl_bugs=True):
     """f_fitpixarc: per-order cross-correlation lag vs the template, and the median shift."""
     step = np.arange(2 * mxshft) - mxshft
     lo, hi = int(0.7 * mxshft), int(1.3 * mxshft) + 1
@@ -391,10 +398,15 @@ def _template_shift(sv_aspec, guess_spec, guess_ordr, orders, mxshft=100, fix_id
         imx = step[int(np.argmax(corr))]
         coeffs = gaussfit(step[lo:hi], corr[lo:hi], estimates=[1.0, imx, 3.0])
         shft = -coeffs[1]
-        if guess_ordr[ii] == 11 and not fix_idl_bugs:
-            # IDL: svshft is still its initial [-99, -999] here, so this always fires.
-            if abs(shft - (-999.0)) > 2:
-                shft = -999.0
+        if guess_ordr[ii] == 11:
+            if not fix_idl_bugs:
+                # IDL: svshft is still its initial [-99, -999] here, so this always fires.
+                ref = -999.0
+            else:
+                # evident intent: compare with the median shift of the orders measured so far
+                ref = idl_median(shifts[:ii]) if ii > 0 else shft
+            if abs(shft - ref) > 2:
+                shft = ref
         shifts[ii] = shft
     return shifts, idl_median(shifts)
 
@@ -406,7 +418,7 @@ InteractiveFn = Callable[[int, np.ndarray, np.ndarray, np.ndarray, FitStr],
 def fit_pix_arc(arcimg: np.ndarray, piximg: np.ndarray, orderimg: np.ndarray, orders, lamp: str = "ThAr",
                 guess: ArcSolution | str | Path | None = None, linelist: str | Path | None = None,
                 sigrej: float = 2.5, interactive: InteractiveFn | None = None,
-                fix_idl_bugs: bool = False, sv_aspec: np.ndarray | None = None) -> ArcSolution:
+                fix_idl_bugs: bool = True, sv_aspec: np.ndarray | None = None) -> ArcSolution:
     """Port of ``Arcs/f_fitpixarc.pro`` (automatic path used by ``fire_arc2``; ``/NOEXTRAP``).
 
     Parameters
@@ -427,6 +439,9 @@ def fit_pix_arc(arcimg: np.ndarray, piximg: np.ndarray, orderimg: np.ndarray, or
         to replace them and the fit, or None to keep the automatic result.
     sv_aspec
         Precomputed per-order spectra (skips :func:`extract_arc_spectra`).
+    fix_idl_bugs
+        True (default): order-11 template-shift check against the other orders' median;
+        False: IDL's always-firing -999 replacement (module docstring, PUNCHLIST 19).
 
     Returns
     -------

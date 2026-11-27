@@ -23,15 +23,27 @@ reachable from FIREHOSE's calls and is not ported. The ``/THAR`` branch (B-splin
 continuum subtraction in the two narrowest orders) *is* reached: ``fire_arc2``
 calls ``fire_makescipix(/ThAr)`` when the arc header has ``LAMP = ThAr``/``Ar``.
 
-IDL behaviour reproduced on purpose (flagged for the owner)
-------------------------------------------------------------
+Deviations: IDL bugs fixed by default (owner decision 2026-11-27, PUNCHLIST 9, 10)
+-----------------------------------------------------------------------------------
+Both are fixed by default; ``fix_wpix2image_bug=False, fix_global_ncoeff=False``
+(``PipelinePrefs.idl2019()``, ``--idl2019``) reproduces IDL, and the golden tests use that.
+
 * ``long_wpix2image`` derives the number of t (spectral) and y (spatial)
   Legendre terms with the two ``total(abs(coeff), dim)`` calls swapped. With
   FIRE's 4 t x 3 y fit it therefore evaluates t-orders 0..2 and y-orders 0..3:
   the cubic spectral terms of every order's surface are silently dropped
-  (and the absent y^3 terms are zero). The IDL piximg, the tweak step and all
-  downstream sky models depend on this, so we keep it; ``fix_wpix2image_bug``
-  evaluates the full surface instead.
+  (and the absent y^3 terms are zero). ``fix_wpix2image_bug=True`` (default)
+  evaluates the full surface.
+* The global (multi-order) fit of ``fire_wavepix`` uses the ``ncoeff`` left
+  over from the last slit processed in the per-slit loop (the narrowest order,
+  11; on the Jan 2019 nights its line-count fallback lowers it to 2, so every
+  order gets a 3 t x 2 y surface instead of 4 x 3). ``fix_global_ncoeff=True``
+  (default) uses each slit's own ``ncoeff`` from the per-slit loop (the value
+  IDL's commented-out per-slit fit used), or ``2 if nr < 20 else 3`` (``1`` if
+  ``nr < 10``) for slits the loop skipped.
+
+IDL behaviour reproduced on purpose (flagged for the owner)
+------------------------------------------------------------
 * In the ``arc2`` branch (every FIREHOSE call), ``fire_makescipix`` re-runs
   ``fire_wavepix`` on ``arc2`` for "bad" slits; every caller passes
   ``arc2 = arcimg``, so the second pass is identical to the first and is a
@@ -39,8 +51,6 @@ IDL behaviour reproduced on purpose (flagged for the owner)
 * ``fire_wavepix`` passes ``funcname='poly'`` to ``xy2traceset``, which only
   knows ``func=``; the fits are Legendre. For 2 coefficients that is the
   same straight line.
-* The global (multi-order) fit uses the ``ncoeff`` left over from the last
-  slit processed in the per-slit loop (the narrowest order).
 
 Interactive ``/CHK`` displays become an optional ``chk`` callback.
 
@@ -152,10 +162,10 @@ class TiltSet:
     nlines: np.ndarray | None = None     # good lines kept per slit
 
 
-def wpix2image(tset2d: TiltSet, slits: SlitSet, fix_wpix2image_bug: bool = False) -> np.ndarray:
+def wpix2image(tset2d: TiltSet, slits: SlitSet, fix_wpix2image_bug: bool = True) -> np.ndarray:
     """Port of xidl ``long_wpix2image``: evaluate the per-slit surfaces into a float64 pixel image.
 
-    See the module docstring for the swapped coefficient-count bug kept by default.
+    ``fix_wpix2image_bug=False`` reproduces IDL's swapped coefficient counts (module docstring).
     """
     nx, ny = tset2d.dims
     maskim = slits2mask(slits)
@@ -217,13 +227,14 @@ def _iterstat_median_cols(sub: np.ndarray) -> np.ndarray:
 
 def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: float = 0.3,
             box_radius: float = 5.0, fwhm: float = 5.0, only_slits=None, thar: bool = False,
-            chk: Callable | None = None, mask_badpix: bool = True) -> TiltSet:
+            chk: Callable | None = None, mask_badpix: bool = True, fix_global_ncoeff: bool = True) -> TiltSet:
     """Port of ``Flat/fire_wavepix.pro`` (``fire_wavepix``): trace arc/sky lines and fit tilt surfaces.
 
     ``arcimg``: processed frame, numpy ``[y, x]``. Defaults are those in effect
     for FIREHOSE's calls (none of ``pkwdth``, ``toler``, ``sig_thresh`` is
     passed, so ``x_fndpeaks`` uses its own defaults). ``only_slits`` is 1-based.
     ``chk(stage, **info)`` is called with diagnostics in place of IDL's plots.
+    ``fix_global_ncoeff=False`` reproduces IDL's stale ``ncoeff`` in the global fit (module docstring).
     """
     del nsig, box_radius  # nsig only used in the PIXIMG_IN branch; box_radius fixed below
     box_radius = 5.0
@@ -251,6 +262,10 @@ def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: floa
     nlines = np.zeros(nslit, dtype=int)
     medtilt = None
     ncoeff = 3
+    ncoeff_slit = np.zeros(nslit, dtype=int)          # per-slit value (fix_global_ncoeff)
+    for js in range(nslit):
+        nr_js = 2 * (int(np.ceil(med_width[js])) // 2)
+        ncoeff_slit[js] = 1 if nr_js < 10 else (2 if nr_js < 20 else 3)
 
     for ii in range(nslit):
         islit = int(slit_order[ii])
@@ -438,6 +453,7 @@ def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: floa
                 log.warning("fire_wavepix: still not enough lines (%d), skipping order %d", ng, 31 - islit)
                 continue
         nlines[islit] = ng
+        ncoeff_slit[islit] = ncoeff
         t = (F32(2.0) * (peaks_recenter[:, good] - F32(0.0)) / F32(ny_img - 1.0) - F32(1.0)).astype(F32)
         y = (F32(2.0) * np.repeat(ss[:, None], ng, axis=1) - F32(1.0)).astype(F32)
         tarr[islit, :ng, :ns] = t.T
@@ -507,9 +523,10 @@ def wavepix(arcimg: np.ndarray, slits: SlitSet, nsig: float = 7.0, med_err: floa
             tbig[it] = idl.interpol_spline(tarr[pk_slit[p], pk_col[p]][use], yp, ybig[it])
             pkbig[it] = idl.interpol_linear(pk_arr[pk_slit[p], pk_col[p]][use], yp, ybig[it])
             errbig[it] = idl.interpol_linear(err_arr[pk_slit[p], pk_col[p]][use], yp, ybig[it])
-        wcoeff = ncoeff + 1
-        res = surf_trace2d(tbig.T, ybig.T, pkbig.T, errbig.T, nycoeff=ncoeff, ntcoeff=wcoeff)
-        coeff2d[islit, :wcoeff, :ncoeff] = res.reshape(ncoeff, wcoeff).T.astype(F32)
+        nc = max(int(ncoeff_slit[islit]), 1) if fix_global_ncoeff else ncoeff   # IDL: stale ncoeff of last slit
+        wcoeff = nc + 1
+        res = surf_trace2d(tbig.T, ybig.T, pkbig.T, errbig.T, nycoeff=nc, ntcoeff=wcoeff)
+        coeff2d[islit, :wcoeff, :nc] = res.reshape(nc, wcoeff).T.astype(F32)
 
     return TiltSet(coeff2d=coeff2d, xmin=0.0, xmax=float(ny_img - 1), dims=(arc.shape[1], arc.shape[0]),
                    bad_slits=bad_slits, nlines=nlines)
@@ -526,27 +543,31 @@ class PixImage:
 
 
 def makescipix(arcimg: np.ndarray, slits: SlitSet, arc2: np.ndarray | None = None, thar: bool = False,
-               chk: Callable | None = None, fix_wpix2image_bug: bool = False, tweak: bool = True) -> PixImage:
+               chk: Callable | None = None, fix_wpix2image_bug: bool = True, tweak: bool = True,
+               fix_global_ncoeff: bool = True) -> PixImage:
     """Port of ``Flat/fire_makescipix.pro`` (``fire_makescipix``): pixel image from an arc or sky frame.
 
     ``arcimg`` (and ``arc2``) are processed frames, numpy ``[y, x]``. Every
     FIREHOSE call passes ``arc2``; ``fire_makeflat`` and ``fire_pipe`` pass
     ``arc2 = arcimg`` (see module docstring). ``tweak=False`` skips the final
     per-order tilt adjustment (for diagnostics; IDL always applies it).
+    ``fix_wpix2image_bug``/``fix_global_ncoeff``: IDL bugs fixed (default) or reproduced (False);
+    see the module docstring.
     """
     arcimg = np.asarray(arcimg, dtype=F32)
     om = ordermask(slits)
     if arc2 is None:
         omask_trim = ordermask(slits, fsr=True)
         imask = (arcimg > -20.0) & (arcimg < 1e5) & (omask_trim > 0)
-        tset2d = wavepix(imask * arcimg, slits, thar=thar, chk=chk)
+        tset2d = wavepix(imask * arcimg, slits, thar=thar, chk=chk, fix_global_ncoeff=fix_global_ncoeff)
     else:
         imask = (arcimg > -20.0) & (arcimg < 1e5)
-        tset2d = wavepix(imask * arcimg, slits, thar=thar, chk=chk, only_slits=np.arange(1, 22))
+        tset2d = wavepix(imask * arcimg, slits, thar=thar, chk=chk, only_slits=np.arange(1, 22),
+                         fix_global_ncoeff=fix_global_ncoeff)
         if len(tset2d.bad_slits) > 1 and not thar and not (arc2 is arcimg or np.array_equal(arc2, arcimg)):
             arc2 = np.asarray(arc2, dtype=F32)
             im2 = (arc2 > -20.0) & (arc2 < 1e5)
-            t2 = wavepix(im2 * arc2, slits, thar=thar, chk=chk)
+            t2 = wavepix(im2 * arc2, slits, thar=thar, chk=chk, fix_global_ncoeff=fix_global_ncoeff)
             for b in tset2d.bad_slits:
                 tset2d.coeff2d[b] = t2.coeff2d[b]
 

@@ -65,7 +65,8 @@ def test_ordermask_matches_idl_footprint(loaded):
 def test_line_id_and_fit_exact_given_idl_spectra(loaded, name, lamp, sci):
     """With IDL's own sv_aspec, line identification and fits reproduce Arc_sol exactly."""
     g = loaded(name)
-    sol = wc.fit_pix_arc(g.arcimg, g.piximg, g.orderimg, ORDERS, lamp=lamp, sv_aspec=g.idl_sol.sv_aspec)
+    sol = wc.fit_pix_arc(g.arcimg, g.piximg, g.orderimg, ORDERS, lamp=lamp, sv_aspec=g.idl_sol.sv_aspec,
+                         fix_idl_bugs=False)
     for i in range(21):
         assert _lines_equal(sol, g.idl_sol, i), f"order {ORDERS[i]}"
         np.testing.assert_allclose(sol.lines(i)[0], g.idl_sol.lines(i)[0], atol=1e-4)
@@ -84,7 +85,7 @@ def test_end_to_end_matches_idl(loaded, name, lamp, sci):
     from firehose_pyro.validation.wavecal_golden import velocity_stats
 
     g = loaded(name)
-    img, sol = wc.fire_arc2(g.arcimg, g.piximg, g.orderimg, ORDERS, lamp)
+    img, sol = wc.fire_arc2(g.arcimg, g.piximg, g.orderimg, ORDERS, lamp, fix_idl_bugs=False)   # IDL -999 bug
 
     # (a) spectra and solution
     peak = np.percentile(np.abs(g.idl_sol.sv_aspec[:21]), 99)

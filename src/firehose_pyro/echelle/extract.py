@@ -20,19 +20,37 @@ Outputs: the updated object structure (``Obj_####.fits``: one row per order with
 and ``BOX_*`` for boxcar) and the 8 images of ``Final/f####.fits.gz``:
 sciimg, sciivar, skyimage (*after* local sky refinement on the order pixels
 for optimal extraction; the global sky for boxcar), piximg, modelivar,
-objimage, outmask, prof_img (the profile of the *last* order extracted only).
+objimage, outmask, prof_img (the object profile of every extracted order; IDL:
+of the *last* order only, see below).
+
+Deviations: IDL bugs fixed by default (owner decision 2026-11-27, PUNCHLIST 28).
+``fix_idl_bugs=False`` (``PipelinePrefs.idl2019()``, ``--idl2019``, golden tests)
+reproduces all four:
+
+* (a) ``objstr[sci1].FWHM = box_rad/2*2.35`` (the "BOX_RAD set" branch, which
+  always runs because ``box_rad`` defaults to 14) uses the stale index ``sci1``
+  from the S/N loop, so order 11 (row 20) is always extracted with a 16.45-pixel
+  FWHM Gaussian when its S/N is low (and its FWHM is written as 16.45). The
+  branch is evidently meant for user apertures (its alternative tests
+  ``n_elements(box_rad) EQ 0``). Fixed: every order keeps the measured mean FWHM;
+  only a caller-supplied ``box_rad`` (interactive apertures) sets the FWHM of
+  *each* order's own object to ``box_rad[order]/2*2.35``. Flagged for the owner
+  (interpretation of the intent).
+* (b) ``x_rebin2dspec`` in boxcar mode rebins the unweighted pixels (the
+  fractional end-pixel weights computed in ``f_extobjbox`` are not used).
+  Fixed: the weighted flux is rebinned, with the end-pixel variance scaled by
+  the weight squared (:func:`f_extobjbox` ``fix_endpix_weights``).
+* (c) ``Final`` ext 7 holds only the last order's profile. Fixed: the profile
+  of every order (on that order's pixels).
+* (d) ``fire_localskysub``'s ``bspline_longslit`` call applies the object mask
+  ``inmask[isub]`` to the wavelength-sorted good pixels (IDL array truncation,
+  so the mask lands on unrelated pixels in the first fit of each round). Fixed:
+  the mask is taken at the same (good, sorted) pixels as the data
+  (:func:`firehose_pyro.echelle.localsky.long_skyoptimal` ``fix_inmask``).
 
 IDL behaviour kept on purpose (see the stage report / punch list):
 
-* ``objstr[sci1].FWHM = box_rad/2*2.35`` uses the stale index ``sci1`` from the
-  S/N loop, so order 11 (row 20) is always extracted with a 16.45-pixel FWHM
-  Gaussian when its S/N is low (and its FWHM is written as 16.45).
 * ``/RELATIVE`` passed to ``bspline_iterfit`` is ignored by the idlutils used.
-* ``x_rebin2dspec`` in boxcar mode rebins the unweighted pixels (the fractional
-  end-pixel weights computed in ``f_extobjbox`` are not used).
-
-* ``fire_localskysub``'s ``bspline_longslit`` call applies the object mask
-  ``inmask[isub]`` to the wavelength-sorted good pixels (IDL array truncation).
 * the heliocentric velocity: IDL treats the header coordinates of date as J2000
   and uses the heliocentric JD as the observing time (0.01-0.12 km/s on the Jan
   2019 frames). This is *fixed* by default (``helio_mode='correct'``);
@@ -404,10 +422,13 @@ def f_extapprof(fx, wv, var, tot_trc, collmnx, radius: int = 10, frac: float = 0
 
 def f_extobjbox(fx, wv, var, tot_trc, crval1: float, collmnx, cdelt: float = CDELT, npix: int = NPIX,
                 wvmnx=(8000.0, 26000.0), rej_cr: bool = False, rejsig: float = 7.0, radius: int = 10,
-                nocrrej: bool = False, bkaper=None) -> Spec1D:
+                nocrrej: bool = False, bkaper=None, fix_endpix_weights: bool = True) -> Spec1D:
     """Port of ``Extract/f_extobjbox.pro`` (boxcar extraction with ``TOT_TRC`` given, ``/REBINC``).
 
     ``var`` is modified in place (cosmic rays set to -1), as in IDL.
+    ``fix_endpix_weights`` (default True): rebin the flux with the fractional aperture-end weights
+    (variance scaled by the weight squared); False reproduces IDL, which computes the weights but
+    rebins the unweighted ``fx`` (PUNCHLIST 28b).
     """
     fx = np.asarray(fx, dtype=F32)
     nspec, nspat = fx.shape
@@ -419,6 +440,7 @@ def f_extobjbox(fx, wv, var, tot_trc, crval1: float, collmnx, cdelt: float = CDE
         ap.aper = np.asarray(bkaper, dtype=F32) if bkaper is not None else np.array([5.0, 5.0], F32)
     a0, a1 = F32(ap.aper[0]), F32(ap.aper[1])
     fx_img = fx.copy()
+    wt_img = np.ones((nspec, nspat), dtype=F32)      # end-pixel weights (fix_endpix_weights)
     msk = np.zeros((nspec, nspat), dtype=bool)
     for i in range(nspec):
         if not np.any((wv[i] > wvmnx[0]) & (wv[i] < wvmnx[1])):
@@ -428,9 +450,11 @@ def f_extobjbox(fx, wv, var, tot_trc, crval1: float, collmnx, cdelt: float = CDE
         lmax = max(0, min(int(np.trunc(t + a1 + F32(0.5))), nspat - 1))
         msk[i, lmin:lmax + 1] = True
         if (lmin - 0.5) < t - a0:
-            fx_img[i, lmin] = fx[i, lmin] * (F32(1.0) - (t - a0 - F32(lmin) + F32(0.5)))
+            wt_img[i, lmin] = F32(1.0) - (t - a0 - F32(lmin) + F32(0.5))
+            fx_img[i, lmin] = fx[i, lmin] * wt_img[i, lmin]
         if lmax > t + a1:
-            fx_img[i, lmax] = fx[i, lmax] * (t + a1 + F32(0.5) - F32(lmax))
+            wt_img[i, lmax] = t + a1 + F32(0.5) - F32(lmax)
+            fx_img[i, lmax] = fx[i, lmax] * wt_img[i, lmax]
         seg = fx_img[i, lmin:lmax + 1]
         tot = np.sum(seg, dtype=F32)
         if tot > 0 and not nocrrej and ap.flg_smsh == 1:
@@ -450,7 +474,11 @@ def f_extobjbox(fx, wv, var, tot_trc, crval1: float, collmnx, cdelt: float = CDE
         rb_idx = mxt[np.argmin(np.abs(mid - mxt))]
     tr = np.clip(np.trunc(tot_trc).astype(np.int64), 0, nspat - 1)
     redblue = wv[rb_idx, tr[rb_idx]] > wv[rb_idx + 1, tr[rb_idx + 1]]
-    newfx, newvar = x_rebin2dspec(wv, fx, newwv, gdpix=gdpix, var=var, cr=rej_cr, redblue=bool(redblue))
+    if fix_endpix_weights:
+        rvar = np.where(var > 0, var * wt_img.astype(np.float64) ** 2, var)
+        newfx, newvar = x_rebin2dspec(wv, fx_img, newwv, gdpix=gdpix, var=rvar, cr=rej_cr, redblue=bool(redblue))
+    else:   # IDL: the unweighted fx is rebinned
+        newfx, newvar = x_rebin2dspec(wv, fx, newwv, gdpix=gdpix, var=var, cr=rej_cr, redblue=bool(redblue))
     return Spec1D(newwv, newfx, newvar.astype(F32), np.zeros(npix, F32), np.zeros(npix, F32),
                   np.asarray(ap.aper, F32), float(ap.gcoeff[2]))
 
@@ -558,7 +586,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                    std: bool = False, box_rad=None, helio_corr: bool = True, helio_kms: float | None = None,
                    helio_mode: str = "correct",
                    ave_fwhm: float | None = None, archive_shift="auto", orders=None,
-                   profile_input=None, progress=None) -> ExtractResult:
+                   profile_input=None, progress=None, fix_idl_bugs: bool = True) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -570,7 +598,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     (0 = order 31; for testing; the S/N pre-pass still uses all orders).
     ``profile_input``: IDL ``PROFILE_INPUT`` (the ``PROF_IMG`` of an interactive
     ``fire_findobj`` profile fit), passed to ``fire_localskysub``.
-    Inputs are not modified.
+    ``fix_idl_bugs`` (default True): the four extraction bugs of the module docstring are fixed;
+    False reproduces IDL. Inputs are not modified.
     """
     say = progress or (lambda msg: log.info(msg))
     sciimg = np.asarray(sciimg, dtype=F32)
@@ -587,6 +616,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     sn_gauss = 3.5
     lslite = rslite = 3
     prof_lim = 0.40
+    user_box_rad = box_rad is not None
     box_rad = np.full(NORD, 14, dtype=np.int64) if box_rad is None else np.broadcast_to(box_rad, (NORD,))
     sn_box_rad = (box_rad / 2.0).astype(F32)
     rdnoise = readnoise_from_header(hdr)
@@ -660,14 +690,18 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
         ordind = np.flatnonzero(objstr["ORDER"] == qq)
         objstr["MASKWIDTH"][ordind] = max_hwidth[qq] / F32(2.0)
         thismask = (omask == 31 - qq) & (waveimg > 0.0) & (sciimg > -200.0)
-        objstr["FWHM"][sci1] = F32(box_rad[0] / 2.0 * 2.35)      # IDL: stale index sci1 (see module doc)
+        if not fix_idl_bugs:
+            objstr["FWHM"][sci1] = F32(box_rad[0] / 2.0 * 2.35)      # IDL: stale index sci1 (see module doc)
+        elif user_box_rad:
+            for iobj in range(nobj):
+                objstr["FWHM"][row_of(iobj, qq)] = F32(box_rad[qq] / 2.0 * 2.35)
         pstruct = None
         if not boxcar:
             r = ObjRow(objstr, int(ordind[0]))
             pstruct = fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, r, thismask,
                                        slit_l[qq], slit_r[qq], edgmask, objimage, modelivar, outmask, bsp=0.7,
                                        box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss,
-                                       profile_input=profile_input)
+                                       profile_input=profile_input, fix_inmask=fix_idl_bugs)
         for iobj in range(nobj):
             sci2 = row_of(iobj, qq)
             say(f"fire_echextobj: extracting order {31 - qq}, object {alpha[iobj]}")
@@ -688,7 +722,11 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                 tvar = (modelvar * outmask)[:, sl].copy()
                 tvar[tarc == 0.0] = -1.0
                 tprof = (pstruct.profile * tmf)[:, sl]
-                prof_img = pstruct.profile.copy()
+                if fix_idl_bugs:                     # every order's profile on its own pixels
+                    onord = omask == 31 - qq
+                    prof_img[onord] = pstruct.profile[onord]
+                else:                                # IDL: the last order's profile only
+                    prof_img = pstruct.profile.copy()
                 spec = x_extobjopt(timg - tsky, tarc, tvar, tsky, tprof, crval[qq], readno=rdnoise,
                                    prof_lim=prof_lim)
             else:
@@ -696,7 +734,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                 tvar[tarc == 0.0] = -1.0
                 spec = f_extobjbox(timg - tsky, tarc, tvar, np.maximum(trc - F32(mincol), F32(0.0)), crval[qq],
                                    ALL_COLL[qq], rej_cr=rej_cr, rejsig=rejsig, radius=int(box_rad[qq]),
-                                   nocrrej=False, bkaper=svaper)
+                                   nocrrej=False, bkaper=svaper, fix_endpix_weights=fix_idl_bugs)
                 svaper = spec.aper
             n = spec.npix
             objstr["NPIX"][sci2] = n

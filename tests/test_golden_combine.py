@@ -37,7 +37,7 @@ def run(tmp_path_factory):
     fire = FireStruct.read(str(r / "firestrct.fits"))
     # IDL order of the user's runs (file times): DES0252, J0439, P083, J1104 last (-> snr_array)
     res = fire_guicombine(fire, ["DES0252-0503", "J0439+1634", "P083+11", "J1104+2134"], r,
-                          out_dir=out / "FSpec", snr_dir=out)
+                          out_dir=out / "FSpec", snr_dir=out, fix_overlap_sigma=False)   # IDL bug (PUNCHLIST 40)
     return r, out, {x.target: x for x in res}
 
 

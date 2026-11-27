@@ -26,13 +26,18 @@ Sequencing follows the IDL GUI and pipeline:
 Products keep the IDL names (``firehose_pyro.io.naming.product_filename``), so later stages
 can be pointed at the output directory as at an IDL ``redux`` directory.
 
-Settings that differ between the reference source (GitHub 650b720, the defaults here) and the
-IDL code that reduced the Jan 2019 data (flagged for the owner):
+Settings that differ between the reference source (GitHub 650b720) and the IDL code that
+reduced the Jan 2019 data; the defaults are the 2019 values (owner decision 2026-11-27,
+PUNCHLIST 5 and 14):
 
 * ``archive_shift``: column shift of the archived wavelength map in ``fire_ordermask(/FSR)``:
-  34 in the source; the 2019 products need 44 (``'auto'`` measures it; 44 on all 2019 nights).
+  34 in the source; the 2019 products need 44. Default ``'auto'`` measures it (44 on all 2019
+  nights).
 * ``tweak_level``: illumination-profile threshold of the ``/TWEAK`` edge rewrite: 0.9 in the
-  source; the 2019 products need 0.8.
+  source; the 2019 products need 0.8 (default).
+* ``fix_idl_bugs`` (default True): slit tilts with the ``long_wpix2image`` and stale-``ncoeff``
+  bugs fixed and ``f_fitpixarc`` without the -999 median entry (PUNCHLIST 9, 10, 19); False
+  reproduces IDL.
 * ``oh_from_struct``: ``fire_pipe`` @ 650b720 forces ThAr calibration for every exposure
   (``scistruct.OH_cal = 0 ; Temporary hack!``); the 2019 run used each science frame's own
   OH lines (``OH_CAL = 1`` in its FireStruct). ``True`` (default, owner decision 2026-11-26);
@@ -54,7 +59,7 @@ from astropy.io import fits
 
 from firehose_pyro.echelle import flat as F
 from firehose_pyro.echelle import tilts, wavecal
-from firehose_pyro.echelle.ordermask import ARCHIVE_SHIFT, ordermask
+from firehose_pyro.echelle.ordermask import ordermask
 from firehose_pyro.echelle.proc import proc
 from firehose_pyro.echelle.trace import findslits
 from firehose_pyro.echelle.traceset import SlitSet, read_orders, write_orders
@@ -149,16 +154,21 @@ def arc_jobs(fs: FireStruct, rawdir: str | os.PathLike, frames: Sequence[str] | 
     return list(jobs.values())
 
 
-def run_arc(job: ArcJob, slits: SlitSet, omask_fsr: np.ndarray, outdir: Path, chk: Callable | None = None
-            ) -> ArcProduct:
-    """``fire_arc2`` (+ ``fire_thar_tweak``) for one job; writes the ``Arcs/`` products."""
+def run_arc(job: ArcJob, slits: SlitSet, omask_fsr: np.ndarray, outdir: Path, chk: Callable | None = None,
+            fix_idl_bugs: bool = True) -> ArcProduct:
+    """``fire_arc2`` (+ ``fire_thar_tweak``) for one job; writes the ``Arcs/`` products.
+
+    ``fix_idl_bugs``: tilts and template-shift bugs fixed (default) or reproduced (False).
+    """
     frame = proc(job.arcraw, maskbadpix=True)
     orderimg = ordermask(slits)
     lampcard = str(frame.hdr.get("LAMP", "")).strip()
     log.info("fire_arc2: %s (%s), fitting the pixel image", job.name, job.lamp)
-    piximg = tilts.makescipix(frame.flux, slits, arc2=frame.flux, thar=lampcard in ("ThAr", "Ar"), chk=chk).piximg
+    piximg = tilts.makescipix(frame.flux, slits, arc2=frame.flux, thar=lampcard in ("ThAr", "Ar"), chk=chk,
+                              fix_wpix2image_bug=fix_idl_bugs, fix_global_ncoeff=fix_idl_bugs).piximg
     slit = wavecal.slit_width(frame.hdr)
-    logwave, sol = wavecal.fire_arc2(frame.flux, piximg, orderimg, ORDERS, job.lamp, slit=slit)
+    logwave, sol = wavecal.fire_arc2(frame.flux, piximg, orderimg, ORDERS, job.lamp, slit=slit,
+                                     fix_idl_bugs=fix_idl_bugs)
     arcfits = outdir / product_filename(Product.ARC, [job.arcraw])
     arcsol = outdir / product_filename(Product.ARC_SOL, [job.arcraw])
     arcimg = outdir / product_filename(Product.ARCIMG, [job.arcraw])
@@ -181,9 +191,10 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
                     outdir: str | os.PathLike, traceflat: str, tilt_arc: str,
                     pixflats: Sequence[str] | None = None, illumflats: Sequence[str] | None = None,
                     science: Sequence[str] | None = None, steps: Sequence[str] = STEPS,
-                    archive_shift: int | str = ARCHIVE_SHIFT, tweak_level: float = F.TWEAK_LEVEL,
+                    archive_shift: int | str = "auto", tweak_level: float = F.TWEAK_LEVEL,
                     oh_from_struct: bool = True, orderfile: str | os.PathLike | None = None,
-                    chk: Callable | None = None, flat_chk: Callable | None = None) -> CalibResult:
+                    chk: Callable | None = None, flat_chk: Callable | None = None,
+                    fix_idl_bugs: bool = True) -> CalibResult:
     """Calibrate one night from raw frames; products go to ``outdir/Flat`` and ``outdir/Arcs``.
 
     Parameters
@@ -201,8 +212,9 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
     steps
         Subset of ``('trace', 'tilts', 'flats', 'arcs')``; skipped steps read their products
         from ``outdir`` (or ``orderfile`` for the Orders file).
-    archive_shift, tweak_level, oh_from_struct
-        See the module docstring (defaults: reference source; Jan 2019: ``'auto'``, 0.8, True).
+    archive_shift, tweak_level, oh_from_struct, fix_idl_bugs
+        See the module docstring (defaults ``'auto'``, 0.8, True, True; Jan 2019 IDL: ``'auto'``, 0.8,
+        True, False).
     chk
         Slit-tilt check hook ``chk(stage, **info)`` for ``fire_makescipix``/``fire_wavepix``.
     flat_chk
@@ -250,7 +262,8 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
     if "tilts" in steps:
         log.info("calibrate: slit tilts from %s", tilt_arc)
         arcimg = proc(tilt_arc).flux
-        piximg = tilts.makescipix(arcimg, slits, arc2=arcimg, chk=chk).piximg
+        piximg = tilts.makescipix(arcimg, slits, arc2=arcimg, chk=chk, fix_wpix2image_bug=fix_idl_bugs,
+                                  fix_global_ncoeff=fix_idl_bugs).piximg
         hdu = fits.PrimaryHDU(piximg)
         hdu.header["FLATS"] = names_to_list(pixflats) if pixflats else ""
         hdu.header["NFLATS"] = len(pixflats)
@@ -279,5 +292,5 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
         omask_fsr, slits = read_orders(res.orderfile)
         sci = science if science is not None else [r.fitsfile for r in scirecs]
         for job in arc_jobs(fs, rawdir, sci, oh_from_struct=oh_from_struct):
-            res.arcs[job.name] = run_arc(job, slits, omask_fsr, outdir, chk=chk)
+            res.arcs[job.name] = run_arc(job, slits, omask_fsr, outdir, chk=chk, fix_idl_bugs=fix_idl_bugs)
     return res

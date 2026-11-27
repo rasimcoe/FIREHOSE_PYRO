@@ -64,7 +64,7 @@ def candidate_files(fire, target: str) -> list[str]:
 
 
 def combine_target(objfiles: Iterable[str | Path], target: str, out_dir: str | Path, orders: bool = False,
-                   user_weights=None, fix_overlap_sigma: bool = False) -> TargetResult:
+                   user_weights=None, fix_overlap_sigma: bool = True) -> TargetResult:
     """Steps 2-4 of ``fire_guicombine`` for one target, given its candidate object files."""
     res = TargetResult(target)
     allobj, header, total_exptime = [], None, 0.0
@@ -106,12 +106,14 @@ def write_snr_array(snr_out: np.ndarray, path: str | Path) -> None:
 def fire_guicombine(fire, targets: Iterable[str], redux_dir: str | Path, out_dir: str | Path | None = None,
                     orders: bool = False, snr_dir: str | Path | None = None,
                     select_files: Callable[[str, list[str]], list[str]] | None = None,
-                    fix_overlap_sigma: bool = False) -> list[TargetResult]:
+                    fix_overlap_sigma: bool = True) -> list[TargetResult]:
     """Port of ``Flux/fire_guicombine.pro``.
 
     ``fire``: a :class:`firehose_pyro.io.firestrct.FireStruct` (or any iterable of records with
     ``object``, ``exptype``, ``objstrfile``). Relative ``objstrfile`` paths are resolved
     against ``redux_dir``; outputs go to ``out_dir`` (default ``redux_dir/FSpec``).
+    ``fix_overlap_sigma`` (default True): correct overlap sigma in ``fire_1dspec`` (False = IDL
+    bug, PUNCHLIST 40).
     """
     redux_dir = Path(redux_dir)
     out_dir = Path(out_dir) if out_dir is not None else redux_dir / "FSpec"

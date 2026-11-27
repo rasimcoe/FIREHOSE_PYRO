@@ -120,12 +120,17 @@ def test_stdcombine(pair, tmp_path):
     from firehose_pyro.telluric.fire_telluric import fire_stdcombine
     a, b = pair.split("_")
     _, comb = fire_stdcombine([REDUX / "Object" / f"Obj_{a}.fits", REDUX / "Object" / f"Obj_{b}.fits"],
-                              outfil=tmp_path / "c.fits")
+                              outfil=tmp_path / "c.fits", fix_mask=False)       # IDL mask inversion
     g, _ = objstruct.read(REDUX / "Object" / f"Obj_{pair}.fits")
     last, _ = objstruct.read(REDUX / "Object" / f"Obj_{b}.fits")
     assert np.array_equal(g["WAVE"], last["WAVE"]) and np.array_equal(comb["VAR"], g["VAR"])
     exact = np.mean(comb["FX"] == g["FX"])
     assert exact > 0.94, exact
+    # default (PUNCHLIST 47 fixed): un-flagged pixels are averaged with sigma clipping, flagged ones dropped
+    _, fixed = fire_stdcombine([REDUX / "Object" / f"Obj_{a}.fits", REDUX / "Object" / f"Obj_{b}.fits"],
+                               outfil=tmp_path / "d.fits")
+    print(pair, "fixed mask: fraction of FX equal to IDL", np.mean(fixed["FX"] == g["FX"]))
+    assert not np.array_equal(fixed["FX"], comb["FX"])
 
 
 def _free_kernel_fit(std, tel, info, j, nk=1001):
@@ -202,7 +207,7 @@ def test_construct_tellspec_all_orders_given_kernels():
     assert np.ptp(scales) < 0.005, scales
     sc = np.full((21, 3000), np.median(scales))
     ts, _ = xt.construct_tellspec(std, std.orders, info["bmag"], info["vmag"], kernels, sc, None, info["vshift"],
-                                  vega)
+                                  vega, fix_scale_order=False)
     st = _stats(ts[:, 1], tel.spec[:, 1], tel.spec[:, 2])
     p95 = st[:, 1]
     assert np.all(p95[1:] < 1e-3) and p95[0] < 5e-3, p95
@@ -221,7 +226,7 @@ def test_fire_telluric_driver_finish_path(tmp_path):
     shutil.copy(REDUX / "Object" / f"Tel_{pair}_tellspec.fits", tmp_path)
     fs = read_firestrct(str(REDUX / "firestrct.fits"))
     shifts = [0.0 if v is None else v for v in CHOICES[pair]["frames"][frame]["shifts"]]
-    run = fire_telluric(fs, frame, REDUX, tmp_path, shifts=shifts)
+    run = fire_telluric(fs, frame, REDUX, tmp_path, shifts=shifts, fix_idl_bugs=False)
     assert Path(run.telluric).name == f"Obj_{pair}.fits"
     ours, hdr = objstruct.read(run.corrected_obj)
     g, _ = objstruct.read(REDUX / "Object" / frame)
@@ -229,6 +234,18 @@ def test_fire_telluric_driver_finish_path(tmp_path):
     m = np.arange(21) != 17
     assert np.all(s[m, 0] < 5e-5) and np.all(s[:, 1] < 4e-3)
     assert any("telluric correction spectra" in str(h) for h in hdr["HISTORY"])
+    # default (PUNCHLIST 49b): SKY = SKY_CTS * correction. The IDL input Obj_3024 was already corrected in
+    # place (its SKY != SKY_CTS), so IDL mode corrects it a second time; the default does not.
+    out2 = tmp_path / "fixed"
+    out2.mkdir()
+    shutil.copy(REDUX / "Object" / f"Tel_{pair}_tellspec.fits", out2)
+    run2 = fire_telluric(fs, frame, REDUX, out2, shifts=shifts)
+    fixed, _ = objstruct.read(run2.corrected_obj)
+    np.testing.assert_array_equal(fixed["FLUX"], ours["FLUX"])
+    ok = (g["SKY"] != 0) & (g["SKY_CTS"] != 0)
+    corr = ours["SKY"][ok] / g["SKY"][ok]                    # the correction applied (IDL mode: SKY_in * corr)
+    np.testing.assert_allclose(fixed["SKY"][ok], g["SKY_CTS"][ok] * corr, rtol=1e-5)
+    assert not np.allclose(g["SKY"][ok], g["SKY_CTS"][ok])   # the input really was corrected once already
 
 
 KERNEL_CHOICES = json.loads((Path(__file__).parent / "data" / "telluric_jan19_kernel_choices.json").read_text())
@@ -259,7 +276,7 @@ def test_full_xtellcor_chain(pair):
     assert kr.rmsdev == pytest.approx(info["rmsdev"], rel=0.01)
     sc = np.full((21, 3000), kr.scale)
     ts, _ = xt.construct_tellspec(std, std.orders, info["bmag"], info["vmag"], kernels, sc, None, info["vshift"],
-                                  vega)
+                                  vega, fix_scale_order=False)
     s = _stats(ts[:, 1], tel.spec[:, 1], tel.spec[:, 2])
     e = _stats(ts[:, 2], tel.spec[:, 2], tel.spec[:, 2])
     # measured (2030_2031): median |r-1| <= 1.1e-4, p95 <= 2.5e-4 in every order

@@ -210,7 +210,8 @@ class FirehoseWindow(QMainWindow):
         self.last_result = None
         # Phase-6 hooks (native Qt 1D/telluric tools); None = not available yet
         from firehose_pyro.gui.telluric_panels import TelluricInteractive  # panels load matplotlib lazily
-        self.telluric_interactive_hook = TelluricInteractive(self, self.bridge)
+        self.telluric_interactive_hook = TelluricInteractive(self, self.bridge,
+                                                             fix_idl_bugs=self.base_prefs.fix_idl_bugs)
         self.spectrum_viewer_hook: Callable | None = default_spectrum_viewer   # gui/spec_viewer.py
         self.spectrum_windows: list = []
         self.pick_spectrum_file: Callable[[str], str] | None = None   # tests replace the file dialog
@@ -1032,7 +1033,8 @@ class FirehoseWindow(QMainWindow):
             return calibrate_night(FireStruct(), os.path.dirname(os.path.abspath(flats[0])), redux,
                                    traceflat=omsk[0], tilt_arc=arc[0], pixflats=flats, illumflats=illums,
                                    steps=("tilts", "flats"), orderfile=omsk[0], archive_shift=base.archive_shift,
-                                   tweak_level=base.tweak_level, flat_chk=flat_chk)
+                                   tweak_level=base.tweak_level, flat_chk=flat_chk,
+                                   fix_idl_bugs=base.fix_idl_bugs)
 
         def done(res, el):
             self.say("...done generating Flat Field!" + str_time(el))
@@ -1271,7 +1273,8 @@ class FirehoseWindow(QMainWindow):
         fs, kw = self.fs, dict(objstrfile=sci_object, clobber=self.xtell_clobberbt.isChecked(),
                                quick=self.xtell_quickbt.isChecked(), name=name, rawpath=self.raw_dir(),
                                reduxdir=self.redux_dir(), outdir=os.path.join(self.redux_dir(), "Object"),
-                               interactive=self.telluric_interactive_hook)   # Phase 6: xtellcor Qt panels
+                               interactive=self.telluric_interactive_hook,   # Phase 6: xtellcor Qt panels
+                               fix_idl_bugs=self.base_prefs.fix_idl_bugs)    # False with --idl2019
         # The panels (exposure chooser, fire_xtellcor with xconkern/xscalelines/xfindshift, or
         # fire_xtellcor_finish) run on the GUI thread through self.bridge; the products are
         # written by fire_telluric on the worker.
@@ -1299,7 +1302,8 @@ class FirehoseWindow(QMainWindow):
             return
         # combine.fire_guicombine(fire, targets, redux_dir, orders=...); viewer = Phase 6 hook, dropped if unsupported
         fs, kw = self.fs, dict(targets=targs, orders=self.multispec_outbt.isChecked(), redux_dir=self.redux_dir(),
-                               viewer=self.spectrum_viewer_hook)
+                               viewer=self.spectrum_viewer_hook,
+                               fix_overlap_sigma=self.base_prefs.fix_idl_bugs)   # False with --idl2019
         self.say("Combining telluric corrected spectra..." + str_time())
         def done(res, el):
             self.say("Done combining telluric corrected spectra" + str_time(el))

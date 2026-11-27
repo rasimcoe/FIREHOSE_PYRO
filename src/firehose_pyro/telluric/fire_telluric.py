@@ -20,9 +20,15 @@ In both cases the science ``Obj_####.fits`` gets ``FLUX``/``SIG``/``NOSIG`` (and
 multiplied by the correction). IDL rewrites the file in place; here everything goes to
 ``outdir``.
 
-IDL quirks in ``fire_stdcombine`` (reproduced; see :func:`fire_stdcombine`): the combined
-structure is a copy of the *last* exposure (its WAVE and VAR, not rescaled), and the mask
-passed to ``djs_avsigclip`` uses 1 = good while ``djs_avsigclip``'s ``inmask`` means 1 = bad.
+IDL quirk in ``fire_stdcombine`` (reproduced; see :func:`fire_stdcombine`): the combined
+structure is a copy of the *last* exposure (its WAVE and VAR, not rescaled).
+
+Deviations: IDL bugs fixed by default (owner decision 2026-11-27);
+``fire_telluric(fix_idl_bugs=False)`` (the GUI with ``--idl2019``) reproduces them all:
+
+* (PUNCHLIST 47) the mask passed to ``djs_avsigclip`` in ``fire_stdcombine`` uses 1 = good while
+  ``djs_avsigclip``'s ``inmask`` means 1 = bad (``fix_mask``);
+* (48, 49b, 49c, 52) the xtellcor fixes listed in :mod:`firehose_pyro.telluric.xtellcor`.
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ def _frame_numbers(path: str) -> list[str]:
 
 
 def fire_stdcombine(objfiles, sigrej: float = 3.0, outfil: str | Path | None = None, outdir: str | Path = "Object",
-                    fix_mask: bool = False) -> tuple[Path, np.ndarray]:
+                    fix_mask: bool = True) -> tuple[Path, np.ndarray]:
     """Port of ``fire_stdcombine``: combine several exposures of one A0 V star.
 
     Each later exposure is divided by a B-spline (30 breakpoints, all orders together) fit to
@@ -67,7 +73,8 @@ def fire_stdcombine(objfiles, sigrej: float = 3.0, outfil: str | Path | None = N
     IDL quirks: the output rows are the *last* exposure's (WAVE, VAR... of that file);
     ``mask`` (1 = good) is passed as ``inmask`` (1 = bad), so un-flagged pixels are all
     "masked" (plain mean) and flagged pixels keep only the flagged values. ``fix_mask=True``
-    inverts the mask (the evident intent). Empty ``where`` results flag pixel 0 (IDL clips
+    (default, PUNCHLIST 47) inverts the mask (the evident intent); False reproduces IDL.
+    Empty ``where`` results flag pixel 0 (IDL clips
     the ``-1`` subscript).
     Returns ``(path, combined_structure)``.
     """
@@ -136,7 +143,7 @@ class TelluricRun:
 def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Path, clobber: bool = False,
                   choose_tellurics: Callable | None = None, kernel_choice: xt.KernelChoice | None = None,
                   shifts=None, auto_shift: bool = False, rawpath: str | Path | None = None,
-                  interactive=None, quick: bool = False, name: str | None = None,
+                  interactive=None, quick: bool = False, name: str | None = None, fix_idl_bugs: bool = True,
                   **xtellcor_kwargs) -> TelluricRun:
     """Headless ``fire_telluric`` for one science object structure (e.g. ``Obj_2026.fits``).
 
@@ -162,7 +169,13 @@ def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Pat
     run has ``cancelled=True``. ``quick`` (IDL ``/QUICK``, cleared by ``clobber``): no selection
     widget (all exposures; IDL took the newest matching file) and no finish panel (the stored
     shifts are applied). ``name``: object name for panel titles.
+
+    ``fix_idl_bugs`` (default True): the stdcombine mask, mirror-order scale curve, allshift
+    windows, SKY re-multiplication and ``SHIFTnn`` labels are fixed (module docstring); False
+    reproduces IDL. Explicit ``fix_scale_order``/``allshift_windows`` in ``xtellcor_kwargs`` win.
     """
+    xtellcor_kwargs.setdefault("fix_scale_order", fix_idl_bugs)
+    xtellcor_kwargs.setdefault("allshift_windows", fix_idl_bugs)
     reduxdir, outdir = Path(reduxdir), Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     if clobber:
@@ -180,7 +193,7 @@ def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Pat
         if len(chosen) == 1:
             telluric = Path(chosen[0])
         else:
-            telluric, _ = fire_stdcombine(chosen, sigrej=3, outdir=outdir)
+            telluric, _ = fire_stdcombine(chosen, sigrej=3, outdir=outdir, fix_mask=fix_idl_bugs)
     else:
         telluric = telobjs[0]
     bmag = float(str(rec.tbmags).split(";")[0])
@@ -199,7 +212,7 @@ def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Pat
             if shifts is None:
                 return TelluricRun(str(telluric), tellcor, None, cancelled=True)
         corspec, nn, tel = xt.finish(tellcor, obj, shifts=shifts)
-        xt.write_finish(sci_in, corspec, nn, tel, sci_out)
+        xt.write_finish(sci_in, corspec, nn, tel, sci_out, fix_sky=fix_idl_bugs)
         return TelluricRun(str(telluric), tellcor, sci_out)
     scale_edit = xtellcor_kwargs.pop("scale_edit", None)
     if tellcor.exists() and (kernel_choice is None or scale_edit is None):
@@ -224,7 +237,8 @@ def fire_telluric(fire, objstrfile: str, reduxdir: str | Path, outdir: str | Pat
     raw = _raw_header(telluric, rawpath)
     grism = str(raw.get("GRISM", "")) if raw is not None else ""
     stdname = str(raw.get("OBJECT", std.hdr.get("OBJECT", ""))) if raw is not None else str(std.hdr.get("OBJECT", ""))
-    xt.write_products(outdir, stem, res, Path(telluric).name, stdname, grism, bmag, vmag, sci_in, sci_out)
+    xt.write_products(outdir, stem, res, Path(telluric).name, stdname, grism, bmag, vmag, sci_in, sci_out,
+                      fix_sky=fix_idl_bugs, label_by_order=fix_idl_bugs)
     return TelluricRun(str(telluric), tellcor, sci_out, res)
 
 

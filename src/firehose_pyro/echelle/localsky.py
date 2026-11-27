@@ -20,12 +20,17 @@ object record (``XPOS``, ``FWHMFIT``, ``FWHM``). Images are numpy ``[y, x]``.
 
 Only one object per order is supported (the IDL code stops otherwise).
 
-IDL quirks reproduced (all flagged in the stage report):
+Deviation: IDL bug fixed by default (owner decision 2026-11-27, PUNCHLIST 28d):
 
 * ``bspline_longslit`` multiplies its data mask by ``inmask[isub]`` although the
   data passed are only the good pixels sorted by wavelength; IDL truncates the
   product to the shorter array, so the "object" mask lands on unrelated pixels.
   It affects only the first fit of each ``long_skyoptimal`` round.
+  ``fix_inmask=True`` (default) takes the mask at the same good, sorted pixels as
+  the data; ``False`` (``--idl2019``, golden tests) reproduces IDL.
+
+IDL quirks reproduced (all flagged in the stage report):
+
 * ``inmask`` (object aperture) is built from ``objstr.APER`` truncated to integer
   columns, using the trace of the last object processed.
 """
@@ -118,11 +123,12 @@ class SkyOptimalResult:
 
 
 def long_skyoptimal(wave, data, ivar, oprof, sortpix, sigrej, npoly, spatial, fullbkpt, inmask=None,
-                    maxiter: int = 25, ignoreobj=None) -> SkyOptimalResult:
+                    maxiter: int = 25, ignoreobj=None, fix_inmask: bool = True) -> SkyOptimalResult:
     """Port of xidl ``long_skyoptimal`` (one object, no pixel-flat mode).
 
     ``oprof`` is ``(n, nobj)``. Returns the sky and object models on all ``n``
-    input pixels (float32) and the rejection mask (1 = used).
+    input pixels (float32) and the rejection mask (1 = used). ``fix_inmask=False``
+    reproduces IDL's misaligned ``inmask`` (module docstring).
     """
     n = data.size
     oprof = np.asarray(oprof, dtype=F32).reshape(n, -1)
@@ -139,6 +145,8 @@ def long_skyoptimal(wave, data, ivar, oprof, sortpix, sigrej, npoly, spatial, fu
     good = good[np.argsort(wave[good], kind="stable")]
     ngood = good.size
     relative = np.flatnonzero(relative_mask[good])
+    if fix_inmask and inmask is not None:
+        inmask = np.asarray(inmask)[good]          # aligned with wave[good], data[good]
 
     r1 = bspline_longslit(wave[good], data[good], ivar[good], basis[good], fullbkpt=fullbkpt, maxiter=maxiter,
                           upper=sigrej, lower=sigrej, inmask=inmask, relative=relative, groupbadpix=True, maxrej=5)
@@ -240,13 +248,14 @@ class ProfileStruct:
 def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, thismask, xx1, xx2, edgmask,
                      objimage, modelivar, outmask, bsp: float = 0.7, box_rad: float = 14, niter: int = 4,
                      sigrej: float = 10.0, sn_gauss: float = 3.5, skysample: bool = True,
-                     profile_input=None) -> ProfileStruct:
+                     profile_input=None, fix_inmask: bool = True) -> ProfileStruct:
     """Port of ``Extract/fire_localskysub.pro`` for one object on one order.
 
     ``obj`` is a dict-like record with ``XPOS``, ``YPOS``, ``FWHM``, ``FWHMFIT``,
     ``MASKWIDTH``, ``APER``, ``HAND_AP`` (updated in place). ``skyimage``,
     ``objimage``, ``modelivar``, ``outmask`` are modified in place. ``xx1``/``xx2``
     are the order edges (one value per row). Returns the profile structure.
+    ``fix_inmask=False`` reproduces IDL's misaligned object mask (module docstring).
     """
     ny, nx = sciimg.shape
     thisind = thismask.astype(bool)
@@ -353,7 +362,7 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
             sky = long_skyoptimal(pix_sub, sciimg.ravel()[isub], (modelivar * skymask).ravel()[isub],
                                   obj_profile.ravel()[isub][:, None], sortpix, sigrej_eff, npoly,
                                   spatial.ravel()[isub], fullbkpt, inmask=inmask.ravel()[isub], maxiter=25,
-                                  ignoreobj=ignoreobj)
+                                  ignoreobj=ignoreobj, fix_inmask=fix_inmask)
             iterbsp += 1
         isub_t = isub[ithis]
         flat = lambda a: a.reshape(-1)  # noqa: E731  (views onto the in-place images)

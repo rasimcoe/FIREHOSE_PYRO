@@ -63,6 +63,10 @@ Deviations from the IDL source (all flagged for the owner):
 * The order-11 trace overwrite (``last_order_xfrac_offset``), the heliocentric correction
   mode (``helio_mode``), the gain fix (``fix_gain``), ``archive_shift`` and ``tweak_level``
   are port options; :meth:`PipelinePrefs.idl2019` bundles the values of the Jan 2019 run.
+* Known IDL bugs are fixed by default (``prefs.fix_idl_bugs``, owner decision 2026-11-27):
+  passed to ``fire_makescipix`` (tilts), ``fire_arc2`` (wavelengths), ``fire_skymodel``
+  (breakpoint creep) and ``fire_echextobj`` (extraction). ``PipelinePrefs.idl2019()`` /
+  ``--idl2019`` sets it False and reproduces the 2019 products, bugs included.
 """
 from __future__ import annotations
 
@@ -84,7 +88,6 @@ from firehose_pyro.echelle import findobj as FO
 from firehose_pyro.echelle import sky as S
 from firehose_pyro.echelle import tilts as T
 from firehose_pyro.echelle.flat import TWEAK_LEVEL
-from firehose_pyro.echelle.ordermask import ARCHIVE_SHIFT
 from firehose_pyro.echelle.proc import proc
 from firehose_pyro.echelle.traceset import read_orders
 from firehose_pyro.io.firestrct import FireRecord, FireStruct
@@ -121,13 +124,21 @@ class PipelinePrefs:
     * ``reset_sky_matches`` (``skyreset``): re-match SKY exposures even if all are set.
     * ``verbose`` (``fire_pipe_verbose``, 1): log the per-exposure file summaries.
 
-    Port options (not in the IDL GUI; defaults follow the reference source 650b720):
+    Port options (not in the IDL GUI; owner decisions of 2026-11-27, PUNCHLIST 5, 14 and the
+    IDL-bug rows):
 
+    * ``fix_idl_bugs``: fix the known IDL bugs (True, default; False = reproduce them, as
+      :meth:`idl2019` does): slit tilts (``long_wpix2image`` coefficient counts, stale global
+      ``ncoeff`` in ``fire_wavepix``; PUNCHLIST 9, 10), the ``f_fitpixarc`` -999 template-shift
+      median (19), the sky breakpoint-spacing creep (24) and the extraction bugs (28). The
+      GUI's telluric and combine steps take it from the same preference (47, 48, 49b/c, 52, 40).
     * ``oh_from_struct``: use ``OH_CAL`` from the FireStruct (True, default and Jan 2019;
       False = the source's hack, ThAr everywhere).
     * ``archive_shift``: ``fire_ordermask(/FSR)`` archive shift for object finding and
-      extraction (34 = source; ``'auto'`` reproduces 2019) and for ``calibrate_night``.
-    * ``tweak_level``: flat-edge tweak threshold for ``calibrate_night`` (0.9; 2019: 0.8).
+      extraction and for ``calibrate_night`` (``'auto'``, default and 2019: 44 + measured drift;
+      34 = reference source).
+    * ``tweak_level``: flat-edge tweak threshold for ``calibrate_night`` (0.8, default and 2019;
+      reference source: 0.9).
     * ``last_order_xfrac_offset``: order-11 trace overwrite of the 2019 IDL (None; 2019: 0.05).
     * ``helio_mode``: ``'correct'`` (default) or ``'idl'`` (2019 IDL velocities).
     * ``fix_gain``: use gain 1.34 instead of the header's 1.2 (False = IDL behaviour).
@@ -151,8 +162,9 @@ class PipelinePrefs:
     sep_sky_exp: bool = False
     reset_sky_matches: bool = False
     verbose: bool = True
+    fix_idl_bugs: bool = True
     oh_from_struct: bool = True
-    archive_shift: int | str = ARCHIVE_SHIFT
+    archive_shift: int | str = "auto"
     tweak_level: float = TWEAK_LEVEL
     last_order_xfrac_offset: float | None = None
     helio_mode: str = "correct"
@@ -164,13 +176,14 @@ class PipelinePrefs:
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
 
-    IDL2019 = dict(oh_from_struct=True, archive_shift="auto", tweak_level=0.8, last_order_xfrac_offset=0.05,
-                   helio_mode="idl", fix_gain=False, apply_illumflat=False,
+    IDL2019 = dict(fix_idl_bugs=False, oh_from_struct=True, archive_shift="auto", tweak_level=0.8,
+                   last_order_xfrac_offset=0.05, helio_mode="idl", fix_gain=False, apply_illumflat=False,
                    apply_illumflat_telluric=True)
 
     @classmethod
     def idl2019(cls, **overrides) -> PipelinePrefs:
-        """Settings that reproduce the Jan 2019 IDL reduction (see ``docs/PUNCHLIST.md`` 1, 5, 14, 18, 22, 27)."""
+        """Settings that reproduce the Jan 2019 IDL reduction, IDL bugs included (``docs/PUNCHLIST.md`` 1, 5, 9, 10,
+        14, 18, 19, 22, 24, 27, 28)."""
         return cls(**{**cls.IDL2019, **overrides})
 
     def replace(self, **kw) -> PipelinePrefs:
@@ -473,7 +486,9 @@ class FirePipe:
 
     def _makescipix(self, arcimg, slits, arc2, thar: bool = False) -> np.ndarray:
         chk = self.cb.tilts_chk if self.prefs.chkwpix else None
-        return T.makescipix(arcimg, slits, arc2=arc2, thar=thar, chk=chk).piximg
+        fix = self.prefs.fix_idl_bugs
+        return T.makescipix(arcimg, slits, arc2=arc2, thar=thar, chk=chk, fix_wpix2image_bug=fix,
+                            fix_global_ncoeff=fix).piximg
 
     def _archive_shift_findobj(self):
         a = self.prefs.archive_shift
@@ -630,13 +645,14 @@ class FirePipe:
 
         # ---- sky
         if not p.sep_sky_exp:
-            skyimage = S.fire_skymodel(sciimg, sciivar, piximg, tset)
+            skyimage = S.fire_skymodel(sciimg, sciivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs)
             self.status("    ...done creating sky model")
         else:
             sky_piximg = self._makescipix(skyimg, slits, arc2=arcimg)
             log.info("Cross-correlating blank-sky and science frames to measure flexure")
             skyimage, self.shiftpix = S.separate_sky_model(skyimg, skyivar, sky_piximg, sciimg, tset,
-                                                           waveimg=10.0 ** waveimg)
+                                                           waveimg=10.0 ** waveimg,
+                                                           bkspace_creep=not p.fix_idl_bugs)
             log.info("Applied best-fit flexure correction of %.2f pixels", self.shiftpix)
         if p.save_global_sky:
             res.products["gsky"] = _write_gz_image(outfil.parent / f"gsky{frame}.fits", skyimage)
@@ -665,7 +681,8 @@ class FirePipe:
                                    "reference star file (OBJTRACEFILE) of this science frame is not set or missing")
             log.info("Using trace reference star: %s (sky-subtracting it first)", rec.objtracefile)
             ref = self._proc(refstar, pixflat, illum)
-            refsky = S.fire_skymodel(ref.flux, ref.ivar, piximg, tset, shiftpix=self.shiftpix)
+            refsky = S.fire_skymodel(ref.flux, ref.ivar, piximg, tset, shiftpix=self.shiftpix,
+                                     bkspace_creep=not p.fix_idl_bugs)
             objfindimage = ref.flux - refsky
             chk = None
         found = FO.fire_findobj(objfindimage, sciivar, 10.0 ** waveimg, tset, nfind=1,
@@ -680,7 +697,7 @@ class FirePipe:
 
         # ---- extraction
         kw = dict(helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
-                  progress=self.cb.extract_progress)
+                  progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs)
         chk_ext = bool(p.chkext) and self.cb.extract_chk is not None
         if p.bright:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
@@ -713,7 +730,7 @@ class FirePipe:
         log.info("fire_arc2: %s solution for %s from %s", job.lamp, objname, job.arcraw)
         chk = self.cb.tilts_chk if self.prefs.chkwpix else None
         try:
-            prod = C.run_arc(job, slits, omask_fsr, self.reduxdir, chk=chk)
+            prod = C.run_arc(job, slits, omask_fsr, self.reduxdir, chk=chk, fix_idl_bugs=self.prefs.fix_idl_bugs)
         except SkipExposure:
             raise
         except Exception as e:                               # IDL: result EQ -1
@@ -811,7 +828,7 @@ class FirePipe:
         else:
             a = self._proc(tarc, pixflat, illum, telluric=True).flux    # always ThAr: the sky is too faint in ~1 s
             piximg = self._makescipix(a, slits, arc2=a, thar=True)
-        skyimage = S.fire_skymodel(sci.flux, sci.ivar, piximg, tset)
+        skyimage = S.fire_skymodel(sci.flux, sci.ivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs)
         if p.save_global_sky:
             res.products["gsky"] = _write_gz_image(outfil.parent / f"gsky{tfr}.fits", skyimage)
         found = FO.fire_findobj(sci.flux - skyimage, sci.ivar, 10.0 ** waveimg, tset, std=True,
@@ -821,7 +838,7 @@ class FirePipe:
             raise SkipExposure(f"fire_findobj failed for telluric {telfile}")
         ext = X.fire_echextobj(sci.flux, sci.ivar, sci.hdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,
                                std=True, helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
-                               progress=self.cb.extract_progress)
+                               progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs)
         X.write_obj(ext, objstrfil)
         res.products["final"] = X.write_final(ext, outfil)
         self.tellsdone.append(telfile)
@@ -915,7 +932,8 @@ def ensure_calibrations(pipe: FirePipe, indices: Sequence[int], tilt_arc: str | 
         res = C.calibrate_night(pipe.fs, rawdir, pipe.reduxdir, tf, tilt_arc, pixflats=need.pixflats,
                                 illumflats=need.illumflats, steps=("trace", "tilts", "flats"),
                                 archive_shift=pipe.prefs.archive_shift, tweak_level=pipe.prefs.tweak_level,
-                                oh_from_struct=pipe.prefs.oh_from_struct, orderfile=need.orderfile)
+                                oh_from_struct=pipe.prefs.oh_from_struct, orderfile=need.orderfile,
+                                fix_idl_bugs=pipe.prefs.fix_idl_bugs)
         for made, want in ((res.pixflatfile, need.pixflatfile), (res.illumflatfile, need.illumflatfile)):
             if made is not None and want is not None and Path(made).resolve() != Path(want).resolve():
                 log.warning("calibrate: %s written, but the FireStruct names %s; copying", made, want)

@@ -123,8 +123,8 @@ def test_combine_target_skips_uncorrected(tmp_path):
 
 def test_fix_overlap_sigma_flag():
     fs = fire_esi_echcombspec(np.concatenate(_synthetic_obj(2, seed=3)))
-    a = fire_1dspec(fs, zero=False)
-    b = fire_1dspec(fs, zero=False, fix_overlap_sigma=True)
+    a = fire_1dspec(fs, zero=False, fix_overlap_sigma=False)    # IDL bug (--idl2019)
+    b = fire_1dspec(fs, zero=False)                             # default: fixed (PUNCHLIST 40)
     np.testing.assert_array_equal(a.flux, b.flux)
     one = a.nmatch == 1
     np.testing.assert_array_equal(a.sig[one], b.sig[one])

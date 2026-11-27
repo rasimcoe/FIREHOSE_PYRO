@@ -79,8 +79,9 @@ class XfindshiftPanel(IdlPlotDialog):
     linked_x = True
 
     def __init__(self, obj, tellspec, shifts, order_index: int = 0, tel_index=None, parent=None,
-                 title: str = "fire_xfindshift"):
+                 title: str = "fire_xfindshift", allshift_windows: bool = True):
         super().__init__(title, parent)
+        self.allshift_windows = allshift_windows     # False: IDL's whole-order auto-fit (PUNCHLIST 48)
         self.obj = obj
         self.tellspec = np.asarray(tellspec, dtype=np.float32)
         self.tel_index = list(range(obj.norders)) if tel_index is None else list(tel_index)
@@ -254,12 +255,12 @@ class XfindshiftPanel(IdlPlotDialog):
         self.message.setText(f"Shift {self.shift:g} copied to all orders")
 
     def auto_fit_all(self) -> None:
-        """``fire_xtellcor_allshift`` (FIRE windows; the IDL bug that ignores them is kept)."""
+        """``fire_xtellcor_allshift`` (FIRE windows applied unless ``allshift_windows=False``, the IDL bug)."""
         tel = np.zeros((self.obj.norders,) + self.tellspec.shape[1:], dtype=np.float32)
         for i, z in enumerate(self.tel_index):
             if z is not None:
                 tel[i] = self.tellspec[z]
-        self.shifts = allshift(self.obj.spec, self.obj.orders, tel, self.shifts)
+        self.shifts = allshift(self.obj.spec, self.obj.orders, tel, self.shifts, use_wave_window=self.allshift_windows)
         self.shift = np.nan                         # force the refresh
         self.set_shift(self.shifts[self.idx])
         self.message.setText("Auto-fit all orders: " + " ".join(f"{s:.2f}" for s in self.shifts))

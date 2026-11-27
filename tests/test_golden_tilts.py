@@ -51,7 +51,7 @@ def test_piximg_matches_idl(night, frame, ofile, pfile):
     flat = b / "redux" / "Flat"
     slits = SlitSet.from_ostr(flat / f"OStr_fire_{ofile}.fits")
     img = proc(str(b / "raw" / frame)).flux
-    res = tilts.makescipix(img, slits, arc2=img)
+    res = tilts.makescipix(img, slits, arc2=img, fix_wpix2image_bug=False, fix_global_ncoeff=False)  # IDL bugs
     gold = fits.getdata(flat / f"piximg_flats_{pfile}.fits")
 
     # same footprint (long_slits2mask of the reconstructed tset)
