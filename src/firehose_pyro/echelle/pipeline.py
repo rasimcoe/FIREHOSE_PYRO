@@ -623,7 +623,8 @@ class FirePipe:
             def load(name):
                 f = self._proc(self.raw(rec, name), pixflat, illum)
                 return f.flux, f.ivar
-            partner = NOD.select_partner(cands, load, sciimg, sciivar, omask, ximg, x_obj, label=f"[{frame}] ")
+            partner = NOD.select_partner(cands, load, sciimg, sciivar, omask, ximg, x_obj, label=f"[{frame}] ",
+                                         skyimage=skyimage)
         NOD.provenance_cards(hdr, partner, orders)
         if partner is None:
             self.siren(f"[{frame}] order {ords}: no valid nod partner among {len(cands)} candidate(s) "

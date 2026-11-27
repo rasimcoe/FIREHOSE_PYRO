@@ -119,6 +119,15 @@ def test_select_partner_first_valid_and_fallback():
     assert NOD.select_partner(["fire_0031.fits"], load, a, ivar, om, x, XA) is None
     assert NOD.select_partner([], load, a, ivar, om, x, XA) is None
 
+    # same position, object 30% fainter, and a deep sky-residual dip elsewhere (J0439 1041-1040): the
+    # residual object is many sigma, but only 0.3 of the object's own peak -> rejected with the sky model
+    fainter, fi = _frame(tset, XA, 10, amp=140.0)
+    fainter = fainter + np.where((np.abs(x - 0.15) < 0.03) & (om > 0), 40.0, 0.0).astype(np.float32)
+    frames["fire_0040.fits"] = (fainter, fi)
+    sky = np.where(om > 0, SKY, 0.0).astype(np.float32)
+    assert NOD.select_partner(["fire_0040.fits"], load, a, ivar, om, x, XA) is not None   # fooled without it
+    assert NOD.select_partner(["fire_0040.fits"], load, a, ivar, om, x, XA, skyimage=sky) is None
+
     def broken(n):
         raise OSError("gone")
     assert NOD.select_partner(["fire_0031.fits"], broken, a, ivar, om, x, XA) is None

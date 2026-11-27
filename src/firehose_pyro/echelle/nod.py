@@ -18,7 +18,8 @@ frame number (ties: the later frame). Each candidate is processed exactly like t
 the slit in order 15 (good S/N, low sky): the median of ``D`` in 40 bins of slit fraction. The
 candidate is accepted if the most negative interior bin ``x_neg`` is more than 0.15 of the slit
 from the science object's ``XFRACPOS`` and below ``-3 sigma``, the object itself is still above
-``5 sigma`` at ``x_obj`` (a same-position frame cancels it), and the negative trace is at least
+``5 sigma`` at ``x_obj`` and keeps at least 0.6 of its peak in the science frame's own ``sci -
+sky`` profile (a same-position frame cancels most of it), and the negative trace is at least
 half as deep as the object's peak (baseline = median of the bins more than 0.12 from both traces;
 sigma = the statistical error of a bin median, or the scatter of those background bins if larger,
 up to 3x). The header keyword SLITPOS is not used
@@ -68,7 +69,8 @@ VERIFY_ORDER = 15            # order used to verify a partner (good S/N, low sky
 MIN_SEPARATION = 0.15        # |x_neg - x_obj| (slit fraction) for an opposite-nod partner
 MIN_SIGNIFICANCE = 3.0       # negative peak below -3 sigma of the collapsed profile
 MIN_DEPTH = 0.5              # ... and at least this fraction of the object's peak in the profile
-MIN_PEAK_SIG = 5.0           # the object itself must remain in the difference (not cancelled by the partner)
+MIN_KEPT = 0.6               # ... and keep at least this fraction of its peak in the science frame
+MIN_PEAK_SIG = 5.0          # the object itself must remain in the difference (not cancelled by the partner)
 BG_EXCLUDE = 0.12            # profile bins this close to either trace are left out of baseline/noise
 EXPTIME_TOL = 0.01           # relative EXPTIME match
 MAX_GAP_DAYS = 0.5           # candidates from the same night only (|JD difference|)
@@ -147,11 +149,14 @@ def collapse_profile(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, nbin:
 
 def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: float,
                    min_sep: float = MIN_SEPARATION, min_sig: float = MIN_SIGNIFICANCE,
-                   nbin: int = NBIN) -> PartnerCheck:
+                   nbin: int = NBIN, obj_peak: float | None = None) -> PartnerCheck:
     """Is the difference image ``diff = sci - partner`` that of an opposite-nod partner?
 
     ``good``: the pixels of the verification order (order 15 of the FSR mask, good in both
     frames); ``ximg``: slit fraction (``slits2x``); ``x_obj``: the science object's ``XFRACPOS``.
+    ``obj_peak``: the object's peak in the science frame's own collapsed ``sci - sky`` profile
+    (:func:`object_peak`); A-B must keep at least ``MIN_KEPT`` of it (a same-position frame
+    cancels most of a bright object, leaving a residual that is still many sigma).
     """
     xc, prof, err = collapse_profile(diff, good, ximg, nbin, with_errors=True)
     ok = np.isfinite(prof)
@@ -183,6 +188,9 @@ def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: 
     if not (sig > 0 and peak / sig > MIN_PEAK_SIG):
         return PartnerCheck(False, x_neg, signif, sep, f"object not in the difference image (peak "
                                                        f"{peak / sig if sig > 0 else 0:.1f} sigma): same position")
+    if obj_peak is not None and obj_peak > 0 and peak < MIN_KEPT * obj_peak:
+        return PartnerCheck(False, x_neg, signif, sep, f"object partly cancelled ({peak / obj_peak:.2f} of its peak "
+                                                       "kept): same position")
     if med - float(prof[i]) < MIN_DEPTH * peak:
         return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} too shallow "
                                                        f"({(med - prof[i]) / peak:.2f} of the object peak)")
@@ -205,6 +213,18 @@ def _fwhm(xc: np.ndarray, prof: np.ndarray, x0: float, nbin: int) -> float:
     while b < nbin - 1 and p[b + 1] > half:
         b += 1
     return (b - a + 1) / nbin
+
+
+def object_peak(img_minsky: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: float, nbin: int = NBIN) -> float:
+    """Peak of the object in the collapsed ``sci - sky`` profile (above the median of the bins more
+    than ``BG_EXCLUDE`` away from it)."""
+    xc, prof = collapse_profile(img_minsky, good, ximg, nbin)
+    ok = np.isfinite(prof)
+    near = ok & (np.abs(xc - x_obj) <= 1.0 / nbin + 1e-9)
+    bg = ok & (np.abs(xc - x_obj) > BG_EXCLUDE) & (xc > EDGE) & (xc < 1 - EDGE)
+    if not near.any() or bg.sum() < 3:
+        return np.nan
+    return float(np.max(prof[near]) - np.median(prof[bg]))
 
 
 def order_row(objstr: np.ndarray, order: int) -> int:
@@ -237,10 +257,14 @@ class NodPartner:
 
 def select_partner(candidates: Sequence[str], load: Callable[[str], tuple[np.ndarray, np.ndarray]],
                    sciimg: np.ndarray, sciivar: np.ndarray, omask: np.ndarray, ximg: np.ndarray, x_obj: float,
-                   order: int = VERIFY_ORDER, label: str = "") -> NodPartner | None:
+                   order: int = VERIFY_ORDER, label: str = "", skyimage: np.ndarray | None = None
+                   ) -> NodPartner | None:
     """First candidate that :func:`verify_partner` accepts (``load(name) -> (flux, ivar)``
     processes it like the science frame); None if none does. Only one candidate frame is held at
-    a time."""
+    a time. ``skyimage``: the science frame's sky model, for the object's own peak (``obj_peak``)."""
+    obj_peak = None
+    if skyimage is not None:
+        obj_peak = object_peak(sciimg - skyimage, (omask == order) & (sciivar > 0) & (ximg > 0), ximg, x_obj)
     for name in candidates:
         try:
             flux, ivar = load(name)
@@ -248,7 +272,7 @@ def select_partner(candidates: Sequence[str], load: Callable[[str], tuple[np.nda
             log.warning("%snod candidate %s could not be processed (%s: %s)", label, name, type(e).__name__, e)
             continue
         good = (omask == order) & (sciivar > 0) & (ivar > 0) & (ximg > 0)
-        chk = verify_partner(sciimg - flux, good, ximg, x_obj)
+        chk = verify_partner(sciimg - flux, good, ximg, x_obj, obj_peak=obj_peak)
         if chk.ok:
             return NodPartner(name, flux, ivar, chk, float(x_obj))
         log.info("%snod candidate %s rejected: %s", label, os.path.basename(name), chk.reason)
