@@ -431,3 +431,20 @@ def test_ray_cancel(tmp_path, fakes, ray_local):
         assert recorded == (n in done)                               # only finished frames recorded
         assert (d.red / f"Object/Obj_{n}.fits").exists() == (n in done)
     assert ("0032", "cancelled") in events and ("0033", "cancelled") in events
+
+
+def test_init_ray_limits_worker_threads(monkeypatch):
+    """Local and cluster Ray: N workers use N cores (BLAS/OpenMP single-threaded in each worker)."""
+    from types import SimpleNamespace
+    calls = []
+    fake = SimpleNamespace(is_initialized=lambda: False, init=lambda **kw: calls.append(kw), shutdown=lambda: None)
+    monkeypatch.setattr(PAR, "import_ray", lambda: fake)
+    monkeypatch.setattr(PAR, "_RAY_CONFIG", None)
+    PAR.init_ray(3)
+    PAR._RAY_CONFIG = None
+    PAR.init_ray(3, address="auto")
+    PAR._RAY_CONFIG = None
+    assert calls[0]["num_cpus"] == 3 and calls[1]["address"] == "auto"
+    for kw in calls:
+        env = kw["runtime_env"]["env_vars"]
+        assert all(env[k] == "1" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"))

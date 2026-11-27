@@ -104,6 +104,11 @@ def ray_available() -> bool:
 _RAY_CONFIG: tuple | None = None
 
 
+#: Thread-count variables set to 1 in every Ray worker (see :func:`init_ray`).
+WORKER_THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+                      "NUMEXPR_NUM_THREADS")
+
+
 def init_ray(nworkers: int, address: str | None = None):
     """Start (or join) Ray. ``address=None``: a local Ray with ``nworkers`` CPUs; ``'auto'`` (or a
     ``host:port``): join a running cluster. A Ray started here with other settings is restarted;
@@ -117,10 +122,13 @@ def init_ray(nworkers: int, address: str | None = None):
         if _RAY_CONFIG is None or _RAY_CONFIG == cfg:
             return ray
         ray.shutdown()
+    # one core per task: keep numpy's BLAS (OpenBLAS / macOS Accelerate / MKL) single-threaded in the
+    # workers, so N workers use N cores and don't oversubscribe a shared laptop or node
+    renv = {"env_vars": {k: "1" for k in WORKER_THREAD_VARS}}
     if address:
-        ray.init(address=address)
+        ray.init(address=address, runtime_env=renv)
     else:
-        ray.init(num_cpus=max(1, int(nworkers)), include_dashboard=False)
+        ray.init(num_cpus=max(1, int(nworkers)), include_dashboard=False, runtime_env=renv)
     _RAY_CONFIG = cfg
     return ray
 

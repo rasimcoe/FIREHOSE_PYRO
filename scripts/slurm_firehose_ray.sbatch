@@ -6,7 +6,11 @@
 # Untested template: edit the settings below for your cluster. Pattern from Ray's
 # "Deploying on Slurm" guide (https://docs.ray.io/en/latest/cluster/vms/user-guides/community/slurm.html).
 #
+# Submit from the cluster's LOGIN node with `sbatch`; Ray and firehose-run run only on the allocated
+# COMPUTE nodes, for the duration of the job. Try slurm_firehose_1node.sbatch first.
+#
 #SBATCH --job-name=firehose-ray
+##SBATCH --partition=<partition>    # cluster-specific (see your cluster's docs), then remove one '#'
 #SBATCH --nodes=2
 #SBATCH --exclusive
 #SBATCH --ntasks-per-node=1
