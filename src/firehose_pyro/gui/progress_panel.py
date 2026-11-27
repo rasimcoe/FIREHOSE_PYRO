@@ -58,11 +58,11 @@ class ProgressModel:
                     if step in ("done", "exists"):
                         self.finished_version += 1
                 fp.step, fp.fraction = step, 1.0 if step != "cancelled" else fp.fraction
+            elif fp.final:
+                return                         # late event of a finished frame (parallel runs): ignore
             elif step == PROGRESS_QUEUED:
-                if not fp.final:
-                    fp.step, fp.fraction = "queued", 0.0
+                fp.step, fp.fraction = "queued", 0.0
             else:
-                fp.final = ""
                 fp.step = "starting" if step == PROGRESS_START else step
                 fp.fraction = max(0.0, min(1.0, float(fraction)))
             self.version += 1

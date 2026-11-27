@@ -244,9 +244,10 @@ def test_progress_model_and_throttled_panel(qapp_or_skip):
     m.update("2046", "done", 1.0)
     m.update("2047", "failed", 1.0)
     m.update("2046", "done", 1.0)                         # repeated final: counted once
+    m.update("2046", "extraction order 21 of 21", 0.7)    # late event after the final status: ignored
     panel.refresh()
     assert panel.overall.value() == 2 and "done 1" in panel.counts.text() and "failed 1" in panel.counts.text()
-    assert finished == [1]
+    assert finished == [1] and m.snapshot()[2] == []
     v = m.version
     panel.refresh()                                       # nothing changed: no redraw, no callback
     assert m.version == v and finished == [1]

@@ -426,6 +426,7 @@ class ParallelRun:
         self.executor = executor
         self.grace = grace
         self.started: set[str] = set()
+        self.finished: set[str] = set()
         self.outcomes: dict[int, FrameOutcome] = {}
         self._cancelled = False
 
@@ -436,8 +437,8 @@ class ParallelRun:
             kind = ev[0]
             if kind == "progress":
                 _, frame, step, fraction = ev
-                if step in PROGRESS_FINAL:          # sent by the coordinator once the outcome is applied
-                    continue
+                if step in PROGRESS_FINAL or frame in self.finished:
+                    continue        # finals come from the coordinator; drop late events of finished frames
                 if step == PROGRESS_START:
                     self.started.add(frame)
                 if cb.progress is not None:
@@ -486,6 +487,7 @@ class ParallelRun:
                         and tells[e.frame] not in self.pipe.tellsdone:
                     self.pipe.tellsdone.append(tells[e.frame])
         self.outcomes[out.order] = out
+        self.finished.add(out.frame)
         if self.pipe.cb.progress is not None:
             self.pipe.cb.progress(out.frame, out.status, 1.0)
 
