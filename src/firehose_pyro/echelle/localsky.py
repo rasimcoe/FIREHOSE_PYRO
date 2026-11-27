@@ -124,8 +124,53 @@ class SkyOptimalResult:
     ok: bool
 
 
+#: ``localsky_mode='skyfirst'``: pixels where the object profile exceeds this fraction of its peak are excluded
+#: from the sky fit (covers the profile wings, not only the extraction aperture).
+SKYFIRST_PROFILE_FRAC = 0.02
+
+
+def _skyfirst(wave, data, ivar, oprof, good, relative, basis, nobj, npoly, spatial, fullbkpt, xmin, xmax,
+              sigrej, maxiter, ignoreobj) -> SkyOptimalResult | None:
+    """Experimental (PUNCHLIST 59): fit the sky (B-spline in wavelength x Legendre in slit position) on pixels
+    away from the object only, then the object profile amplitude on data - sky. The joint fit can trade a
+    sloping sky under the object against object flux, which matters where the sky is >> the object (K band)."""
+    n = data.size
+    prof = oprof.sum(axis=1)
+    objpix = prof > SKYFIRST_PROFILE_FRAC * float(prof.max() or 1.0)
+    ivs = ivar[good] * ~objpix[good]
+    if np.count_nonzero(ivs > 0) < max(50, 0.1 * good.size):
+        return None                                     # too little sky beside the object: caller uses the joint fit
+    rs = bspline_longslit(wave[good], data[good], ivs, basis[good][:, nobj:], fullbkpt=fullbkpt, maxiter=maxiter,
+                          upper=sigrej, lower=sigrej, groupbadpix=True, maxrej=5)
+    if rs.sset is None:
+        return None
+    skyset = Bspline(rs.sset.fullbkpt, rs.sset.nord, npoly=npoly)
+    skyset.coeff = rs.sset.coeff.copy()
+    skyset.bkmask = rs.sset.bkmask.copy()
+    skyset.xmin, skyset.xmax = xmin, xmax
+    sky_bmodel = bspline_valu(wave, skyset, x2=spatial if spatial is not None else np.zeros(n)).astype(F32)
+    resid = (data - sky_bmodel).astype(np.float64)
+    ro = bspline_longslit(wave[good], resid[good], ivar[good], oprof[good], fullbkpt=fullbkpt, maxiter=maxiter,
+                          upper=sigrej, lower=sigrej, relative=relative, groupbadpix=True, maxrej=1)
+    if ro.sset is None:
+        return None
+    obj_bmodel = np.zeros(n, dtype=F32)
+    objset = Bspline(ro.sset.fullbkpt, ro.sset.nord)
+    objset.bkmask = ro.sset.bkmask.copy()
+    for i in range(nobj):
+        if ignoreobj is not None and ignoreobj[i] == 1:
+            continue
+        objset.coeff = ro.sset.coeff[:, i:i + 1].copy()
+        obj_bmodel = (obj_bmodel + (bspline_valu(wave, objset) * oprof[:, i]).astype(F32)).astype(F32)
+    outmask = np.zeros(n, dtype=np.int32)
+    if ro.outmask is not None:
+        outmask[good] = ro.outmask
+    return SkyOptimalResult(sky_bmodel, obj_bmodel, outmask, True)
+
+
 def long_skyoptimal(wave, data, ivar, oprof, sortpix, sigrej, npoly, spatial, fullbkpt, inmask=None,
-                    maxiter: int = 25, ignoreobj=None, fix_inmask: bool = True) -> SkyOptimalResult:
+                    maxiter: int = 25, ignoreobj=None, fix_inmask: bool = True,
+                    mode: str = "joint") -> SkyOptimalResult:
     """Port of xidl ``long_skyoptimal`` (one object, no pixel-flat mode).
 
     ``oprof`` is ``(n, nobj)``. Returns the sky and object models on all ``n``
@@ -147,6 +192,13 @@ def long_skyoptimal(wave, data, ivar, oprof, sortpix, sigrej, npoly, spatial, fu
     good = good[np.argsort(wave[good], kind="stable")]
     ngood = good.size
     relative = np.flatnonzero(relative_mask[good])
+    if mode == "skyfirst":
+        res = _skyfirst(wave, data, ivar, oprof, good, relative, basis, nobj, npoly, spatial, fullbkpt, xmin, xmax,
+                        sigrej, maxiter, ignoreobj)
+        if res is not None:
+            return res
+    elif mode != "joint":
+        raise ValueError(f"localsky mode must be 'joint' or 'skyfirst', not {mode!r}")
     if fix_inmask:
         # The object-aperture mask must not enter this joint sky + object fit: aligned correctly it
         # removes the object pixels, leaves the object terms unconstrained and the rejection then
@@ -254,7 +306,7 @@ class ProfileStruct:
 def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, thismask, xx1, xx2, edgmask,
                      objimage, modelivar, outmask, bsp: float = 0.7, box_rad: float = 14, niter: int = 4,
                      sigrej: float = 10.0, sn_gauss: float = 3.5, skysample: bool = True,
-                     profile_input=None, fix_inmask: bool = True) -> ProfileStruct:
+                     profile_input=None, fix_inmask: bool = True, localsky_mode: str = "joint") -> ProfileStruct:
     """Port of ``Extract/fire_localskysub.pro`` for one object on one order.
 
     ``obj`` is a dict-like record with ``XPOS``, ``YPOS``, ``FWHM``, ``FWHMFIT``,
@@ -368,7 +420,7 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
             sky = long_skyoptimal(pix_sub, sciimg.ravel()[isub], (modelivar * skymask).ravel()[isub],
                                   obj_profile.ravel()[isub][:, None], sortpix, sigrej_eff, npoly,
                                   spatial.ravel()[isub], fullbkpt, inmask=inmask.ravel()[isub], maxiter=25,
-                                  ignoreobj=ignoreobj, fix_inmask=fix_inmask)
+                                  ignoreobj=ignoreobj, fix_inmask=fix_inmask, mode=localsky_mode)
             iterbsp += 1
         isub_t = isub[ithis]
         flat = lambda a: a.reshape(-1)  # noqa: E731  (views onto the in-place images)

@@ -198,6 +198,8 @@ class PipelinePrefs:
     save_global_sky: bool = False
     honor_use: bool = True
     row_cuts: str = "auto"
+    localsky_mode: str = "joint"        # experimental 'skyfirst' (PUNCHLIST 59)
+    sky_spatial_npoly: int = 0          # experimental: global sky with a slit-position term (PUNCHLIST 59)
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
     parallel: bool = False
@@ -692,7 +694,8 @@ class FirePipe:
         # ---- sky
         self._progress("sky model", 0.2)
         if not p.sep_sky_exp:
-            skyimage = S.fire_skymodel(sciimg, sciivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs)
+            skyimage = S.fire_skymodel(sciimg, sciivar, piximg, tset, bkspace_creep=not p.fix_idl_bugs,
+                                       spatial_npoly=p.sky_spatial_npoly)
             self.status("    ...done creating sky model")
         else:
             sky_piximg = self._makescipix(skyimg, slits, arc2=arcimg)
@@ -746,7 +749,8 @@ class FirePipe:
         # ---- extraction
         self._progress("extraction", 0.35)
         kw = dict(helio_corr=True, helio_mode=p.helio_mode, archive_shift=p.archive_shift,
-                  progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs, plot=self.cb.extract_plot)
+                  progress=self.cb.extract_progress, fix_idl_bugs=p.fix_idl_bugs, plot=self.cb.extract_plot,
+                  localsky_mode=p.localsky_mode)
         oprog = self._order_progress(0.35, 1.0)
         if oprog is not None:
             kw["order_progress"] = oprog

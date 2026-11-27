@@ -627,7 +627,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                    ave_fwhm: float | None = None, archive_shift="auto", orders=None,
                    profile_input=None, progress=None, fix_idl_bugs: bool = True,
                    plot: Callable[[str, dict], None] | None = None,
-                   order_progress: Callable[[int, int], None] | None = None) -> ExtractResult:
+                   order_progress: Callable[[int, int], None] | None = None,
+                   localsky_mode: str = "joint") -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -775,7 +776,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
             pstruct = fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, r, thismask,
                                        slit_l[qq], slit_r[qq], edgmask, objimage, modelivar, outmask, bsp=0.7,
                                        box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss,
-                                       profile_input=profile_input, fix_inmask=fix_idl_bugs)
+                                       profile_input=profile_input, fix_inmask=fix_idl_bugs,
+                                       localsky_mode=localsky_mode)
         for iobj in range(nobj):
             sci2 = row_of(iobj, qq)
             say(f"fire_echextobj: extracting order {31 - qq}, object {alpha[iobj]}")

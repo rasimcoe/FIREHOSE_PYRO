@@ -247,7 +247,8 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
            skymask: np.ndarray | None = None, edgmask: np.ndarray | None = None, bsp: float = 0.6,
            shiftpix: float = 0.0, islit: int | None = None, sigrej: float = 3.0,
            check: Callable | None = None, bkspace_creep: bool = False,
-           nbkpts_hook: Callable | None = None, state: dict | None = None) -> np.ndarray:
+           nbkpts_hook: Callable | None = None, state: dict | None = None,
+           ximg: np.ndarray | None = None, spatial_npoly: int = 0) -> np.ndarray:
     """Port of xidl ``long_skysub`` and ``Extract/fire_skyshift.pro`` (``shiftpix`` != 0).
 
     Per slit: sort the sky pixels (``slitmask``, ``skymask``, ``sciivar > 0``, not
@@ -314,10 +315,28 @@ def skysub(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray, slitmask
         fullbkpt = _bkpts(wsky, bsp, nbkpts_hook, slitid, "sky")
         if bkspace_creep:
             bsp = float(fullbkpt[4] - fullbkpt[3])     # bspline_bkpts: bkspace = bkpt[1] - bkpt[0]
-        skyset, yfit, _ = bspline_longslit(wsky, sky, sky_ivar, fullbkpt, groupbadpix=True, maxrej=10,
-                                           upper=sigrej, lower=sigrej)
         allp = slitmask == slitid
         xeval = (piximg[allp] + F32(shiftpix)).astype(F32)
+        if spatial_npoly > 0 and ximg is not None:
+            # Experimental (PUNCHLIST 59): B-spline in wavelength x Legendre(slit position), so the sky's
+            # illumination gradient along the slit is modelled (object pixels already excluded by skymask).
+            from firehose_pyro.echelle import _extract_numerics as XN
+            xs = np.asarray(ximg, dtype=np.float64).ravel()[isky]
+            basis = XN.flegendre(2.0 * xs - 1.0, spatial_npoly)
+            r = XN.bspline_longslit(wsky, sky.astype(np.float64), sky_ivar.astype(np.float64), basis,
+                                    fullbkpt=fullbkpt, upper=sigrej, lower=sigrej, groupbadpix=True, maxrej=10)
+            if r.sset is not None:
+                sset2 = XN.Bspline(r.sset.fullbkpt, r.sset.nord, npoly=spatial_npoly)
+                sset2.coeff = r.sset.coeff.copy()
+                sset2.bkmask = r.sset.bkmask.copy()
+                sset2.xmin, sset2.xmax = 0.0, 1.0
+                sky_image[allp] = XN.bspline_valu(xeval.astype(np.float64), sset2,
+                                                  x2=np.asarray(ximg, dtype=np.float64)[allp]).astype(F32)
+                if check is not None:
+                    check(slitid, wsky, sky, r.yfit)
+                continue
+        skyset, yfit, _ = bspline_longslit(wsky, sky, sky_ivar, fullbkpt, groupbadpix=True, maxrej=10,
+                                           upper=sigrej, lower=sigrej)
         sky_image[allp] = bspline_valu(xeval, skyset).astype(F32)
         if check is not None:
             check(slitid, wsky, sky, yfit)
@@ -345,7 +364,7 @@ def fire_skymodel(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray,
                   tset_slits: tuple[TraceSet, TraceSet], shiftpix: float = 0.0,
                   skymask: np.ndarray | None = None, objfind: Callable | None = None,
                   bsp: float = 1.0, fwhm: float = 2.5, check: Callable | None = None,
-                  bkspace_creep: bool = False) -> np.ndarray:
+                  bkspace_creep: bool = False, spatial_npoly: int = 0) -> np.ndarray:
     """Port of ``Extract/fire_skymodel.pro`` (``fire_skymodel``): global b-spline sky model, float32 ``[ny, nx]``.
 
     Object pixels are masked with ``findobj.long_objfind(nperslit=1, fwhm=2.5)``'s sky mask
@@ -363,9 +382,11 @@ def fire_skymodel(sciimg: np.ndarray, sciivar: np.ndarray, piximg: np.ndarray,
             found = objfind(sciimg, tset_slits, invvar=sciivar, nperslit=1, fwhm=fwhm)
         skymask = getattr(found, "skymask", found)   # None (no object found): IDL leaves skymask undefined
     slitmask = slits2mask(tset_slits)
-    edgmask = slits2x(tset_slits, tol_edg=0).edgmask      # "aggressive edge masking" (TOL_EDG = 0)
+    sc = slits2x(tset_slits, tol_edg=0)
+    edgmask = sc.edgmask                                   # "aggressive edge masking" (TOL_EDG = 0)
     return skysub(sciimg, sciivar, piximg, slitmask, skymask, edgmask, bsp=bsp,
-                  shiftpix=shiftpix if shiftpix else 0.0, check=check, bkspace_creep=bkspace_creep)
+                  shiftpix=shiftpix if shiftpix else 0.0, check=check, bkspace_creep=bkspace_creep,
+                  ximg=sc.ximg if spatial_npoly else None, spatial_npoly=spatial_npoly)
 
 
 # --------------------------------------------------------------------------------------
