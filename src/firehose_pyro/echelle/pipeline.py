@@ -602,7 +602,7 @@ class FirePipe:
         return NOD.nod_candidates(self.fs, rec, honor_use=self.prefs.honor_use)
 
     def _nod_subtract(self, rec: FireRecord, frame: str, sciimg, sciivar, skyimage, scihdr, objstr, tset,
-                      pixflat, illum):
+                      pixflat, illum, piximg):
         """A-B in ``prefs.nod_orders`` (:mod:`firehose_pyro.echelle.nod`): find the partner, swap
         the nod-order pixels of the images, record the pairing in a copy of the header. Returns
         ``(sciimg, sciivar, skyimage, scihdr)``; unchanged images (and ``NODPART = 'NONE'``) if no
@@ -633,9 +633,15 @@ class FirePipe:
         self.status(f"[{frame}] order {ords}: nod partner {os.path.splitext(os.path.basename(partner.name))[0]} "
                     f"({ab} at {partner.check.x_neg:.2f}; object at {x_obj:.2f}, {partner.check.signif:.1f} sigma)")
         dx = partner.check.x_neg - x_obj
-        neg = NOD.negative_trace_mask(objstr, left.eval(), right.eval(), orders, dx, sciimg.shape[1])
+        fw = partner.check.fwhm
+        neg = NOD.negative_trace_mask(objstr, left.eval(), right.eval(), orders, dx, sciimg.shape[1], fwhm_frac=fw)
+        good = (sciivar > 0) & (partner.ivar > 0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            civar = np.where(good, 1.0 / (1.0 / sciivar + 1.0 / partner.ivar), 0.0)
+        bg = NOD.difference_background(sciimg - partner.flux, civar.astype(np.float32), piximg, tset, omask, orders,
+                                       x_obj, partner.check.x_neg, fw)
         sci2, ivar2, sky2 = NOD.nod_substitute(sciimg, sciivar, skyimage, partner.flux, partner.ivar, omask, orders,
-                                               X.readnoise_from_header(scihdr), neg_mask=neg)
+                                               X.readnoise_from_header(scihdr), neg_mask=neg, background=bg)
         return sci2, ivar2, sky2, hdr
 
     def _archive_shift_findobj(self):
@@ -829,7 +835,7 @@ class FirePipe:
         if p.nod_orders:
             self._progress("nod subtraction", 0.32)
             sciimg, sciivar, skyimage, scihdr = self._nod_subtract(rec, frame, sciimg, sciivar, skyimage, scihdr,
-                                                                   found.objstr, tset, pixflat, illum)
+                                                                   found.objstr, tset, pixflat, illum, piximg)
 
         # ---- extraction
         self._progress("extraction", 0.35)
@@ -839,6 +845,8 @@ class FirePipe:
         oprog = self._order_progress(0.35, 1.0)
         if oprog is not None:
             kw["order_progress"] = oprog
+        if p.nod_orders and str(scihdr.get("NODPART", "NONE")).strip() != "NONE":
+            kw["localsky_npoly"] = {o: 1 for o in p.nod_orders}     # constant residual sky (nod.py)
         chk_ext = bool(p.chkext) and self.cb.extract_chk is not None
         if p.bright:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,

@@ -306,7 +306,8 @@ class ProfileStruct:
 def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, thismask, xx1, xx2, edgmask,
                      objimage, modelivar, outmask, bsp: float = 0.7, box_rad: float = 14, niter: int = 4,
                      sigrej: float = 10.0, sn_gauss: float = 3.5, skysample: bool = True,
-                     profile_input=None, fix_inmask: bool = True, localsky_mode: str = "joint") -> ProfileStruct:
+                     profile_input=None, fix_inmask: bool = True, localsky_mode: str = "joint",
+                     sky_npoly: int | None = None) -> ProfileStruct:
     """Port of ``Extract/fire_localskysub.pro`` for one object on one order.
 
     ``obj`` is a dict-like record with ``XPOS``, ``YPOS``, ``FWHM``, ``FWHMFIT``,
@@ -314,6 +315,10 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
     ``objimage``, ``modelivar``, ``outmask`` are modified in place. ``xx1``/``xx2``
     are the order edges (one value per row). Returns the profile structure.
     ``fix_inmask=False`` reproduces IDL's misaligned object mask (module docstring).
+    ``sky_npoly`` (not in IDL): Legendre order of the sky in slit position (IDL: 2 if the order
+    spans more than 100 columns, else 1); the pipeline passes 1 for nod-subtracted orders
+    (:mod:`firehose_pyro.echelle.nod`), where the partner's trace is masked and a slope would be
+    extrapolated over it.
     """
     ny, nx = sciimg.shape
     thisind = thismask.astype(bool)
@@ -331,7 +336,7 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
         mask = thisind & (sciivar > 0) & np.isfinite(sciimg) & (sciimg < 5.0e5) & (sciimg > -1000.0)
     skymask = mask & ~edgmask.astype(bool)
     nc = maxcol - mincol + 1
-    npoly = 2 if nc > 100 else 1
+    npoly = (2 if nc > 100 else 1) if sky_npoly is None else int(sky_npoly)
     obj_profile = np.zeros((ny, nx), dtype=F32)
     ignoreobj = [1 if int(obj["HAND_AP"]) == 1 else 0]
     sigrej_eff = sigrej

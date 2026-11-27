@@ -26,12 +26,17 @@ the frame keeps the sky model in all orders (``NODPART = 'NONE'``).
 Substitution (:func:`nod_substitute`), on the pixels of the nod orders of the FSR order mask only,
 before ``fire_echextobj`` (which is unchanged):
 
+* The sky change between the two exposures (a few % of the sky, ~130 counts in order 11 of
+  J0439 1029-1030) is fitted in ``D`` away from both traces (:func:`difference_background`) and
+  removed: ``D <- D - dS``.
 * ``sciimg' = D + Svar`` and ``skyimage' = Svar`` with ``Svar = 2 * sky_A + rn**2`` (the science
   frame's global sky model stands in for ``sky_A + sky_B``; ``rn`` = the frame's read noise from
   READMODE/NRAMP). Then ``sciimg' - skyimage' = D`` is the data, while the variance models of
   ``fire_localskysub`` and ``x_extobjopt`` (built from the "sky" image plus one read-noise term)
-  include the sky and read noise of both frames. The local sky fit then only models the small sky
-  change between the two exposures.
+  include the sky and read noise of both frames. The local sky fit of ``fire_localskysub`` then
+  only models a small residual, as a constant across the slit (the pipeline passes
+  ``localsky_npoly={order: 1}`` to ``fire_echextobj``: with the partner's trace masked, IDL's
+  linear term (order 11 spans >100 columns) was extrapolated over the masked half of the slit).
 * ``sciivar' = 1 / (1/ivar_A + 1/ivar_B)`` (0 where either is 0), and 0 within
   ``max(2 FWHM, aperture)`` pixels of the partner's negative trace, capped at half the distance to
   the object (``trace_B = trace_A + (x_neg - x_obj) * slit width``, row by row).
@@ -111,6 +116,7 @@ class PartnerCheck:
     signif: float         # (profile minimum - median) / sigma (negative for a real negative trace)
     separation: float     # |x_neg - x_obj|
     reason: str = ""
+    fwhm: float = np.nan  # object FWHM (slit fraction) in the collapsed profile (accepted partners)
 
 
 def collapse_profile(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, nbin: int = NBIN
@@ -164,7 +170,25 @@ def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: 
     if peak > 0 and med - float(prof[i]) < MIN_DEPTH * peak:
         return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} too shallow "
                                                        f"({(med - prof[i]) / peak:.2f} of the object peak)")
-    return PartnerCheck(True, x_neg, signif, sep)
+    return PartnerCheck(True, x_neg, signif, sep, fwhm=_fwhm(xc, prof - med, float(x_obj), nbin))
+
+
+def _fwhm(xc: np.ndarray, prof: np.ndarray, x0: float, nbin: int) -> float:
+    """Full width at half maximum (slit fraction) of the positive peak of ``prof`` nearest ``x0``."""
+    p = np.nan_to_num(prof, nan=0.0)
+    i = int(np.argmin(np.abs(xc - x0)))
+    lo, hi = max(i - 1, 0), min(i + 2, nbin)
+    i = lo + int(np.argmax(p[lo:hi]))
+    half = 0.5 * p[i]
+    if not half > 0:
+        return np.nan
+    a = i
+    while a > 0 and p[a - 1] > half:
+        a -= 1
+    b = i
+    while b < nbin - 1 and p[b + 1] > half:
+        b += 1
+    return (b - a + 1) / nbin
 
 
 def order_row(objstr: np.ndarray, order: int) -> int:
@@ -216,12 +240,14 @@ def select_partner(candidates: Sequence[str], load: Callable[[str], tuple[np.nda
 
 
 def negative_trace_mask(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarray, orders: Sequence[int],
-                        dx: float, nx: int) -> np.ndarray:
+                        dx: float, nx: int, fwhm_frac: float | None = None) -> np.ndarray:
     """Pixels within ``max(2 FWHM, aperture)`` of the partner's negative trace in ``orders``, but
     never more than half-way to the object (FIRE's nod throw is only ~0.35 of the slit).
 
     ``slit_l``/``slit_r``: order edges, ``(norders, ny)`` (trace index ``31 - order``); the
     negative trace is ``TRACE + dx * (right - left)`` row by row (``dx`` in slit fraction).
+    ``fwhm_frac``: FWHM in slit fraction (measured in the verification order); default: ``FWHM``
+    of ``objstr`` (pixels).
     """
     ny = slit_l.shape[1]
     mask = np.zeros((ny, nx), dtype=bool)
@@ -232,25 +258,70 @@ def negative_trace_mask(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarr
         trc = np.asarray(objstr["TRACE"][r][:ny], dtype=np.float64)
         width = (slit_r[qq] - slit_l[qq]).astype(np.float64)
         neg = trc + dx * width
-        fwhm = float(objstr["FWHM"][r])
-        if not fwhm > 0:
-            fwhm = 0.12 * float(np.median(width))
-        hw = max(2.0 * fwhm, float(np.max(objstr["APER"][r])))
+        if fwhm_frac is not None and fwhm_frac > 0:
+            fwhm = fwhm_frac * width
+        else:
+            fwhm = float(objstr["FWHM"][r])
+            if not fwhm > 0:
+                fwhm = 0.12 * width
+        hw = np.maximum(2.0 * fwhm, float(np.max(objstr["APER"][r])))
         hw = np.minimum(hw, 0.5 * abs(dx) * width)      # never past the midpoint towards the object
-        mask |= np.abs(cols - neg[:, None]) <= hw[:, None]
+        mask |= np.abs(cols - neg[:, None]) <= np.broadcast_to(hw, (ny,))[:, None]
     return mask
+
+
+def difference_background(diff: np.ndarray, ivar: np.ndarray, piximg: np.ndarray, tset, omask: np.ndarray,
+                          orders: Sequence[int], x_obj: float, x_neg: float, fwhm_frac: float,
+                          bsp: float = 1.0) -> np.ndarray:
+    """The sky change between the two exposures in ``diff = A - B`` (typically a few % of the sky).
+
+    A b-spline in the tilted pixel coordinate ``piximg`` (as ``fire_skymodel``: xidl
+    ``long_skysub``) fitted, order by order, to the pixels of ``diff`` away from both traces
+    (more than ``1.2 FWHM``, at least 0.1 of the slit; at least 3 px from the slit edges). Without
+    it, the local sky fit of ``fire_localskysub`` (constant or linear in slit position) can't
+    separate this pedestal from the object's wings on FIRE's short slit, where most of the slit is
+    covered by the two traces: on J0439 1029 the extracted order-11 flux came out 2x too high.
+    Returns a float32 image, zero outside the nod orders.
+    """
+    from firehose_pyro.echelle.ordermask import slits2mask, slits2x
+    from firehose_pyro.echelle.sky import skysub
+    ximg, edg = slits2x(tset, tol_edg=3)
+    slitmask = slits2mask(tset)
+    out = np.zeros(diff.shape, dtype=np.float32)
+    ny = diff.shape[0]
+    for o in orders:
+        on = (omask == o) & (ivar > 0) & ~edg & (ximg > 0)
+        w = max(1.2 * fwhm_frac, 0.1) if np.isfinite(fwhm_frac) else 0.2
+        while True:
+            bgm = on & (np.abs(ximg - x_obj) > w) & (np.abs(ximg - x_neg) > w)
+            if bgm.sum() >= 3 * ny or w <= 0.1:
+                break
+            w = max(0.8 * w, 0.1)
+        if bgm.sum() < 10:
+            log.warning("nod: no background pixels in order %d; sky change between the exposures not removed", o)
+            continue
+        slit = 32 - o                                   # slit index (1-based) of order o
+        sm = np.where(slitmask == slit, slitmask, 0)
+        bg = skysub(diff, ivar * bgm, piximg, sm, skymask=bgm, bsp=bsp, islit=slit)
+        sel = omask == o
+        out[sel] = bg[sel]
+    return out
 
 
 def nod_substitute(sciimg: np.ndarray, sciivar: np.ndarray, skyimage: np.ndarray, partner_img: np.ndarray,
                    partner_ivar: np.ndarray, omask: np.ndarray, orders: Sequence[int], readnoise: float,
-                   neg_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(sciimg', sciivar', skyimage')`` with the nod orders replaced (module docstring); other pixels untouched."""
+                   neg_mask: np.ndarray | None = None, background: np.ndarray | None = None
+                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(sciimg', sciivar', skyimage')`` with the nod orders replaced (module docstring); other pixels untouched.
+    ``background``: the sky change between the exposures (:func:`difference_background`), removed from ``D``."""
     sel = np.isin(omask, [int(o) for o in orders])
     sci = np.array(sciimg, dtype=np.float32, copy=True)
     ivar = np.array(sciivar, dtype=np.float32, copy=True)
     sky = np.array(skyimage, dtype=np.float32, copy=True)
     svar = 2.0 * np.asarray(skyimage, dtype=np.float64)[sel] + float(readnoise) ** 2
     d = np.asarray(sciimg, dtype=np.float64)[sel] - np.asarray(partner_img, dtype=np.float64)[sel]
+    if background is not None:
+        d = d - np.asarray(background, dtype=np.float64)[sel]
     sci[sel] = d + svar
     sky[sel] = svar
     a = np.asarray(sciivar, dtype=np.float64)[sel]

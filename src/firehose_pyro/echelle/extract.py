@@ -628,7 +628,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                    profile_input=None, progress=None, fix_idl_bugs: bool = True,
                    plot: Callable[[str, dict], None] | None = None,
                    order_progress: Callable[[int, int], None] | None = None,
-                   localsky_mode: str = "joint") -> ExtractResult:
+                   localsky_mode: str = "joint",
+                   localsky_npoly: dict[int, int] | None = None) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -650,6 +651,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     ``order_progress(k, n)``: called after each extracted order (``k`` of ``n`` done; progress
     display, not in IDL). ``Exception``-s in it are logged and ignored; a ``BaseException`` (a
     cancel request) stops the extraction.
+    ``localsky_npoly`` (not in IDL): ``{order number: n}`` Legendre order of the local sky in slit
+    position for those orders (``fire_localskysub(sky_npoly=)``; used for nod-subtracted orders).
     """
     say = progress or (lambda msg: log.info(msg))
 
@@ -777,7 +780,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                                        slit_l[qq], slit_r[qq], edgmask, objimage, modelivar, outmask, bsp=0.7,
                                        box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss,
                                        profile_input=profile_input, fix_inmask=fix_idl_bugs,
-                                       localsky_mode=localsky_mode)
+                                       localsky_mode=localsky_mode,
+                                       sky_npoly=(localsky_npoly or {}).get(31 - qq))
         for iobj in range(nobj):
             sci2 = row_of(iobj, qq)
             say(f"fire_echextobj: extracting order {31 - qq}, object {alpha[iobj]}")
