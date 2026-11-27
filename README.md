@@ -91,4 +91,5 @@ print(result.summary())
 
 ## License
 
-TBD.
+BSD 3-Clause (see `LICENSE`). The telluric code is a port of Spextool (Cushing, Vacca &
+Rayner); its license terms are to be checked before a public release (`docs/PUNCHLIST.md`).
