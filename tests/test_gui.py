@@ -271,7 +271,13 @@ def test_prefs_advanced_section_edits_base_prefs(app):
     d2 = PrefsDialog(GuiPrefs(), owner=SimpleNamespace(base_prefs=PipelinePrefs.idl2019()))
     assert d2.advanced["Known IDL bugs"].currentIndex() == 1           # --idl2019 shown as such
     assert d2.advanced["Illumination flat"].currentIndex() == 1
-    assert PrefsDialog(GuiPrefs()).gsky is None                        # no owner: IDL dialog only
+    assert d.advanced["Order 11 sky"].currentIndex() == 0              # nod subtraction (default)
+    d.advanced["Order 11 sky"].setCurrentIndex(1)
+    assert owner.base_prefs.nod_orders == ()
+    d.advanced["Order 11 sky"].setCurrentIndex(0)
+    assert owner.base_prefs.nod_orders == (11,)
+    assert d2.advanced["Order 11 sky"].currentIndex() == 1             # --idl2019: sky model
+    assert PrefsDialog(GuiPrefs()).gsky is None                       # no owner: IDL dialog only
     d.close()
 
 

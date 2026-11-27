@@ -83,6 +83,10 @@ ADVANCED = [
     ("Order 11 object position", [("Trace", {"last_order_xfrac_offset": None}),
                                   ("Order 12 + 0.05 (2019)", {"last_order_xfrac_offset": 0.05})],
      "The 2019 IDL set order 11's position from order 12 instead of tracing it (PUNCHLIST 22)"),
+    ("Order 11 sky", [("Nod subtraction (A−B)", {"nod_orders": (11,)}),
+                      ("Sky model (IDL)", {"nod_orders": ()})],
+     "Order 11: subtract the nod partner (opposite slit position) instead of modelling the thermal sky "
+     "(PUNCHLIST 59)"),
     ("Heliocentric correction", [("Correct", {"helio_mode": "correct"}), ("IDL (2019)", {"helio_mode": "idl"})],
      "IDL's correction is off by up to 0.12 km/s (PUNCHLIST 27)"),
     ("Detector gain", [("1.2 (header)", {"fix_gain": False}), ("1.34", {"fix_gain": True})],

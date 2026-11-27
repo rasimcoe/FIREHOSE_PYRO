@@ -63,6 +63,7 @@ tweak_level = 0.8          # flat-edge tweak threshold (IDL source: 0.9)
 apply_illumflat = true
 helio_mode = "correct"     # or "idl"
 save_global_sky = false    # also write Final/gsky####.fits.gz
+nod_orders = [11]          # orders sky-subtracted with the nod partner (A-B); "none" = sky model everywhere
 ```
 
 Precedence: defaults < `--idl2019` < `--prefs` < explicit options. The interactive modes
@@ -70,13 +71,35 @@ Precedence: defaults < `--idl2019` < `--prefs` < explicit options. The interacti
 the automated behaviour. `chkobj = 4` traces the object on the frame named in the record's
 `OBJTRACEFILE`.
 
+### Order 11: nod-partner subtraction (`--nod-orders`)
+
+In order 11 (K band) the thermal sky is 5–20× a faint quasar and the object fills most of the
+short slit, so a sky model made from one frame cannot pin down the sky under the object (PUNCHLIST
+59). By default (owner decision 2026-11-27) the pipeline therefore subtracts the **nod partner**
+(A−B) in order 11 and keeps the sky model in all other orders (A−B costs √2 in noise in the
+read-noise-limited orders). `--nod-orders none` (or `nod_orders = "none"`, the GUI's Preferences ▸
+Advanced ▸ "Order 11 sky" ▸ "Sky model (IDL)", or `--idl2019`) gives the IDL behaviour;
+`--nod-orders 11 12` adds orders.
+
+The partner is the nearest frame (in frame number; ties → the later one) of the same OBJECT with
+the same EXPTIME (±1%) that is verified to be at the other nod position: in order 15 the
+difference image must show a significant negative trace more than 0.15 of the slit away from the
+object (the SLITPOS header keyword is not used; it is unreliable). Without a valid partner the frame
+keeps the sky model, with a warning. The pairing is logged (`[1029] order 11: nod partner fire_1030
+(B at 0.71; ...)`) and recorded in the `Final` and `Obj` headers: `NODPART` (partner file, or
+`NONE`), `NODORDS`, `NODXNEG`/`NODXOBJ` (partner/object slit position in order 15) and a HISTORY
+line. In the nod orders the `Final` sky image (ext 2) and the object file's `SKY` hold about twice
+the sky (the variance of both frames), not the sky. Tellurics are not nod-subtracted. Details:
+`firehose_pyro.echelle.nod`.
+
 ### `--idl2019`
 
 Reproduces the IDL reduction of January 2019 (see `docs/PUNCHLIST.md`): `OH_CAL` read from
 the struct (the IDL source forces ThAr), archive shift `auto` (44), flat-edge tweak
 level 0.8, the order-11 trace offset 0.05, IDL's heliocentric velocities, gain 1.2, and the
 illumination flat applied to telluric frames but **not** to science frames (that is the only way the
-2019 `Final` images are reproduced bit-exactly), and the known IDL bugs kept (`fix_idl_bugs = false`).
+2019 `Final` images are reproduced bit-exactly), the known IDL bugs kept (`fix_idl_bugs = false`), and
+the sky model in every order (no nod subtraction, `nod_orders = ()`).
 
 By default (owner decision 2026-11-27) the known IDL bugs are fixed: slit tilts (full 4×3 surface,
 PUNCHLIST 9, 10), the order-11 template shift in the arc fit (19), the sky breakpoint-spacing creep (24)

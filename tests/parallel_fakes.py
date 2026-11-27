@@ -131,3 +131,9 @@ def install(setter=setattr) -> None:
     setter(P.X, "write_obj", fake_write_obj)
     setter(P.X, "write_final", fake_write_final)
     setter(P.C, "run_arc", fake_run_arc)
+    setter(P.NOD, "nod_candidates", fake_nod_candidates)
+
+
+def fake_nod_candidates(fs, rec, honor_use=True):
+    """No nod partners (nod subtraction itself is tested in test_nod.py)."""
+    return []

@@ -46,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-match-skies", action="store_true",
                    help="with --sep-sky, match unmatched exposures to the nearest SKY frame in time")
     p.add_argument("--save-global-sky", action="store_true", help="also write Final/gsky####.fits.gz")
+    p.add_argument("--nod-orders", nargs="+", metavar="ORD",
+                   help="orders sky-subtracted with the nod partner (A-B) instead of the sky model "
+                        "(default 11; 'none' = sky model everywhere, as IDL and --idl2019)")
     p.add_argument("--parallel", action="store_true",
                    help="reduce science frames in parallel with Ray (pip install 'firehose-pyro[ray]')")
     p.add_argument("--workers", type=int, metavar="N",
@@ -80,7 +83,13 @@ def _frame_name(s: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from firehose_pyro.echelle.pipeline import FirePipe, PipelinePrefs, ensure_calibrations, select_frames
+    from firehose_pyro.echelle.pipeline import (
+        FirePipe,
+        PipelinePrefs,
+        ensure_calibrations,
+        parse_nod_orders,
+        select_frames,
+    )
     from firehose_pyro.io.firestrct import read_firestrct
 
     args = build_parser().parse_args(argv)
@@ -101,6 +110,12 @@ def main(argv: list[str] | None = None) -> int:
         over["auto_match_skies"] = True
     if args.save_global_sky:
         over["save_global_sky"] = True
+    if args.nod_orders is not None:
+        try:
+            over["nod_orders"] = parse_nod_orders(" ".join(args.nod_orders))
+        except ValueError as e:
+            log.error("--nod-orders: %s", e)
+            return 2
     if args.debug:
         over["raise_errors"] = True
     if args.parallel:

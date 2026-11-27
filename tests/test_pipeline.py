@@ -86,6 +86,7 @@ def env(tmp_path, monkeypatch):
         arcf.write_text("arc")
         return SimpleNamespace(arcimg=img, arcfits=arcf)
     monkeypatch.setattr(P.C, "run_arc", fake_run_arc)
+    monkeypatch.setattr(P.NOD, "nod_candidates", lambda *a, **k: [])    # nod subtraction: test_nod.py
     return SimpleNamespace(raw=raw, red=red, calls=calls, tmp=tmp_path)
 
 

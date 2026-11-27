@@ -67,6 +67,11 @@ Deviations from the IDL source (all flagged for the owner):
   passed to ``fire_makescipix`` (tilts), ``fire_arc2`` (wavelengths), ``fire_skymodel``
   (breakpoint creep) and ``fire_echextobj`` (extraction). ``PipelinePrefs.idl2019()`` /
   ``--idl2019`` sets it False and reproduces the 2019 products, bugs included.
+* Nod-partner subtraction (not in IDL; owner decision 2026-11-27, PUNCHLIST 59): in
+  ``prefs.nod_orders`` (default order 11; ``()`` with :meth:`PipelinePrefs.idl2019`) the sky is
+  removed by subtracting the verified opposite-nod frame of the same target, between object finding
+  and extraction (:meth:`FirePipe._nod_subtract`, :mod:`firehose_pyro.echelle.nod`). The pairing
+  is recorded in the ``Final``/``Obj`` headers (``NODPART``, ``NODORDS``, ...).
 """
 from __future__ import annotations
 
@@ -85,6 +90,7 @@ from astropy.io import fits
 from firehose_pyro.echelle import calibrate as C
 from firehose_pyro.echelle import extract as X
 from firehose_pyro.echelle import findobj as FO
+from firehose_pyro.echelle import nod as NOD
 from firehose_pyro.echelle import sky as S
 from firehose_pyro.echelle import tilts as T
 from firehose_pyro.echelle.flat import TWEAK_LEVEL
@@ -105,6 +111,24 @@ PROGRESS_QUEUED = "queued"
 PROGRESS_START = "start"
 PROGRESS_FINAL = ("done", "exists", "skipped", "failed", "cancelled")
 SCIENCE_SHARE = 0.7              # share of a frame's progress bar for the science frame (rest: tellurics)
+
+
+def parse_nod_orders(value) -> tuple[int, ...]:
+    """``PipelinePrefs.nod_orders`` from a tuple/list, an int, ``"11,12"``/``"11 12"``, or None/``"none"``/``""``."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("", "none", "off"):
+            return ()
+        value = [v for v in s.replace(",", " ").split()]
+    elif isinstance(value, (int, np.integer)):
+        value = [value]
+    out = tuple(sorted({int(v) for v in value}))
+    bad = [o for o in out if not 11 <= o <= 31]
+    if bad:
+        raise ValueError(f"nod_orders: not FIRE echelle orders (11-31): {bad}")
+    return out
 
 
 def default_nworkers() -> int:
@@ -166,6 +190,10 @@ class PipelinePrefs:
     * ``row_cuts``: hard-wired row cuts of orders 29–31 in the non-FSR order masks: ``'auto'``
       (default, derived from the traces, robust to detector shifts) or ``'idl'`` (rows 49/317/660;
       PUNCHLIST 13b). On 2019 data the two differ by 1–2 rows.
+    * ``nod_orders``: orders whose sky is removed by subtracting the nod partner (A-B) instead of
+      the sky model (``(11,)``, default; ``()`` = sky model everywhere, IDL and 2019; owner decision
+      2026-11-27, PUNCHLIST 59; :mod:`firehose_pyro.echelle.nod`). Accepts a list, an int, a
+      string like ``"11,12"`` or ``"none"``.
     * ``min_time_for_oh``: warn for OH solutions on shorter exposures (307 s).
     * ``raise_errors``: re-raise unexpected exceptions instead of skipping the exposure.
 
@@ -200,6 +228,7 @@ class PipelinePrefs:
     row_cuts: str = "auto"
     localsky_mode: str = "joint"        # experimental 'skyfirst' (PUNCHLIST 59)
     sky_spatial_npoly: int = 0          # experimental: global sky with a slit-position term (PUNCHLIST 59)
+    nod_orders: tuple[int, ...] = (11,)  # orders sky-subtracted with the nod partner (A-B; PUNCHLIST 59)
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
     parallel: bool = False
@@ -208,7 +237,10 @@ class PipelinePrefs:
 
     IDL2019 = dict(fix_idl_bugs=False, oh_from_struct=True, archive_shift="auto", tweak_level=0.8,
                    last_order_xfrac_offset=0.05, helio_mode="idl", fix_gain=False, apply_illumflat=False,
-                   apply_illumflat_telluric=True, honor_use=False, row_cuts="idl")
+                   apply_illumflat_telluric=True, honor_use=False, row_cuts="idl", nod_orders=())
+
+    def __post_init__(self):
+        self.nod_orders = parse_nod_orders(self.nod_orders)
 
     @classmethod
     def idl2019(cls, **overrides) -> PipelinePrefs:
@@ -478,6 +510,9 @@ class FirePipe:
         #: wavelength solutions built before a parallel fan-out (resolved ArcImg path -> None, or the
         #: error message if building it failed); empty in serial runs
         self.prebuilt_arcs: dict[str, str | None] = {}
+        #: nod-partner candidates computed by the coordinator of a parallel run (FITSFILE -> names);
+        #: a task's FireStruct holds only its own record
+        self.nod_candidates_given: dict[str, list[str]] = {}
         self._pframe = ""                 # progress: current science frame, label prefix, range
         self._pprefix = ""
         self._prange = (0.0, 1.0)
@@ -558,6 +593,50 @@ class FirePipe:
         fix = self.prefs.fix_idl_bugs
         return T.makescipix(arcimg, slits, arc2=arc2, thar=thar, chk=chk, fix_wpix2image_bug=fix,
                             fix_global_ncoeff=fix).piximg
+
+    def nod_candidates(self, rec: FireRecord) -> list[str]:
+        """Nod-partner candidates of a science record (:func:`firehose_pyro.echelle.nod.nod_candidates`)."""
+        key = rec.fitsfile.strip()
+        if key in self.nod_candidates_given:
+            return list(self.nod_candidates_given[key])
+        return NOD.nod_candidates(self.fs, rec, honor_use=self.prefs.honor_use)
+
+    def _nod_subtract(self, rec: FireRecord, frame: str, sciimg, sciivar, skyimage, scihdr, objstr, tset,
+                      pixflat, illum):
+        """A-B in ``prefs.nod_orders`` (:mod:`firehose_pyro.echelle.nod`): find the partner, swap
+        the nod-order pixels of the images, record the pairing in a copy of the header. Returns
+        ``(sciimg, sciivar, skyimage, scihdr)``; unchanged images (and ``NODPART = 'NONE'``) if no
+        partner is found."""
+        from firehose_pyro.echelle.ordermask import ordermask, slits2x
+        p = self.prefs
+        orders = tuple(p.nod_orders)
+        ords = ",".join(str(o) for o in orders)
+        hdr = scihdr.copy()
+        cands = self.nod_candidates(rec)
+        partner = None
+        if cands:
+            omask = ordermask(tset, fsr=True, archive_shift=p.archive_shift)    # = fire_echextobj's mask
+            ximg, _ = slits2x(tset, tol_edg=3)
+            left, right = tset
+            x_obj = NOD.object_xfrac(objstr, left.eval(), right.eval(), NOD.VERIFY_ORDER)
+
+            def load(name):
+                f = self._proc(self.raw(rec, name), pixflat, illum)
+                return f.flux, f.ivar
+            partner = NOD.select_partner(cands, load, sciimg, sciivar, omask, ximg, x_obj, label=f"[{frame}] ")
+        NOD.provenance_cards(hdr, partner, orders)
+        if partner is None:
+            self.siren(f"[{frame}] order {ords}: no valid nod partner among {len(cands)} candidate(s) "
+                       f"({', '.join(fitnum(c) for c in cands) or 'none'}); using the sky model", logging.WARNING)
+            return sciimg, sciivar, skyimage, hdr
+        ab = "A" if partner.check.x_neg < 0.5 else "B"
+        self.status(f"[{frame}] order {ords}: nod partner {os.path.splitext(os.path.basename(partner.name))[0]} "
+                    f"({ab} at {partner.check.x_neg:.2f}; object at {x_obj:.2f}, {partner.check.signif:.1f} sigma)")
+        dx = partner.check.x_neg - x_obj
+        neg = NOD.negative_trace_mask(objstr, left.eval(), right.eval(), orders, dx, sciimg.shape[1])
+        sci2, ivar2, sky2 = NOD.nod_substitute(sciimg, sciivar, skyimage, partner.flux, partner.ivar, omask, orders,
+                                               X.readnoise_from_header(scihdr), neg_mask=neg)
+        return sci2, ivar2, sky2, hdr
 
     def _archive_shift_findobj(self):
         a = self.prefs.archive_shift
@@ -745,6 +824,12 @@ class FirePipe:
         if found.box_rad is not None and np.any(np.asarray(found.box_rad) != 0):
             self.box_rad = found.box_rad
         self.status("    ...done finding object")
+
+        # ---- nod-partner subtraction in prefs.nod_orders (not in IDL; PUNCHLIST 59)
+        if p.nod_orders:
+            self._progress("nod subtraction", 0.32)
+            sciimg, sciivar, skyimage, scihdr = self._nod_subtract(rec, frame, sciimg, sciivar, skyimage, scihdr,
+                                                                   found.objstr, tset, pixflat, illum)
 
         # ---- extraction
         self._progress("extraction", 0.35)

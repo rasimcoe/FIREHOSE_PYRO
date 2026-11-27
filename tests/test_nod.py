@@ -1,0 +1,220 @@
+"""Nod-partner (A-B) subtraction in selected orders (echelle/nod.py; PUNCHLIST 59). Synthetic frames."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from astropy.io import fits
+
+from firehose_pyro import cli
+from firehose_pyro.echelle import nod as NOD
+from firehose_pyro.echelle import objstruct as OS
+from firehose_pyro.echelle import pipeline as P
+from firehose_pyro.echelle.ordermask import slits2mask
+from firehose_pyro.echelle.traceset import TraceSet
+from firehose_pyro.io.firestrct import FireRecord, FireStruct
+
+NY, W = 64, 20
+NX = 21 * W
+SKY = 1000.0
+RN = 5.0
+XA, XB = 0.33, 0.70
+
+
+def _rec(n, obj="QSO", exptime=900.0, **kw):
+    return FireRecord(fitsfile=f"fire_{n:04d}.fits", exptype="SCIENCE", object=obj, exptime=exptime, **kw)
+
+
+# ---------------------------------------------------------------- candidates
+def test_nod_candidates_order_and_filters():
+    fs = FireStruct([_rec(28), _rec(29), _rec(30), _rec(31), _rec(32, exptime=600.0), _rec(33, obj="OTHER"),
+                     _rec(34, exptime=905.0), _rec(35, use=0),
+                     FireRecord(fitsfile="fire_0036.fits", exptype="TELL", object="QSO", exptime=900.0)])
+    c = NOD.nod_candidates(fs, fs[2])
+    # nearest first, ties -> later frame; other exptime (>1%), other object, USE=0 and non-SCIENCE excluded
+    assert c == ["fire_0031.fits", "fire_0029.fits", "fire_0028.fits", "fire_0034.fits"]
+    assert "fire_0035.fits" in NOD.nod_candidates(fs, fs[2], honor_use=False)
+    assert NOD.nod_candidates(FireStruct([_rec(30)]), _rec(30)) == []
+
+
+# ---------------------------------------------------------------- synthetic echelle frames
+def _slits():
+    left = np.array([[W * i + 0.5] for i in range(21)], dtype=np.float64)
+    ts = lambda c: TraceSet(c, 0.0, NY - 1.0, "legendre", (NX, NY))    # noqa: E731
+    return ts(left), ts(left + (W - 1.0))
+
+
+def _omask(tset):
+    m = slits2mask(tset).astype(np.int16)
+    return np.where(m > 0, 32 - m, 0).astype(np.int16)        # slit i (1-based) = order 32 - i
+
+
+def _xfrac(tset):
+    from firehose_pyro.echelle.ordermask import slits2x
+    return slits2x(tset, tol_edg=0)[0]
+
+
+def _frame(tset, xobj, seed, amp=200.0):
+    rng = np.random.default_rng(seed)
+    x = _xfrac(tset)
+    on = _omask(tset) > 0
+    img = np.where(on, SKY + amp * np.exp(-0.5 * ((x - xobj) / 0.05) ** 2), 0.0)
+    img = img + rng.normal(0, 3.0, img.shape) * on
+    ivar = np.where(on, 1.0 / (SKY + RN ** 2), 0.0)
+    return img.astype(np.float32), ivar.astype(np.float32)
+
+
+def _objstr(tset, xobj=XA):
+    left, right = (t.eval() for t in tset)
+    o = OS.empty(21)
+    o["ORDER"] = np.arange(21)
+    o["OBJ_ID"] = "a"
+    o["XFRACPOS"] = xobj
+    o["FWHM"] = 1.5
+    o["APER"] = 2.0
+    for q in range(21):
+        o["TRACE"][q, :NY] = left[q] + xobj * (right[q] - left[q])
+    return o
+
+
+def test_verify_partner_accepts_opposite_rejects_same():
+    tset = _slits()
+    om, x = _omask(tset), _xfrac(tset)
+    a, ivar = _frame(tset, XA, 1)
+    b, _ = _frame(tset, XB, 2)
+    a2, _ = _frame(tset, XA, 3, amp=190.0)
+    good = (om == 15) & (ivar > 0) & (x > 0)
+    ok = NOD.verify_partner(a - b, good, x, XA)
+    assert ok.ok and abs(ok.x_neg - XB) < 0.03 and ok.signif < -3
+    same = NOD.verify_partner(a - a2, good, x, XA)
+    assert not same.ok
+    flat = NOD.verify_partner(a - (a - np.float32(0.0)), good, x, XA)        # identical frame: no negative
+    assert not flat.ok
+
+
+def test_select_partner_first_valid_and_fallback():
+    tset = _slits()
+    om, x = _omask(tset), _xfrac(tset)
+    a, ivar = _frame(tset, XA, 1)
+    frames = {"fire_0031.fits": _frame(tset, XA, 4, amp=180.0), "fire_0029.fits": _frame(tset, XB, 5),
+              "fire_0028.fits": _frame(tset, XB, 6)}
+    loaded = []
+
+    def load(n):
+        loaded.append(n)
+        return frames[n]
+    p = NOD.select_partner(["fire_0031.fits", "fire_0029.fits", "fire_0028.fits"], load, a, ivar, om, x, XA)
+    assert p.name == "fire_0029.fits" and loaded == ["fire_0031.fits", "fire_0029.fits"]   # stops at the first
+    assert NOD.select_partner(["fire_0031.fits"], load, a, ivar, om, x, XA) is None
+    assert NOD.select_partner([], load, a, ivar, om, x, XA) is None
+
+    def broken(n):
+        raise OSError("gone")
+    assert NOD.select_partner(["fire_0031.fits"], broken, a, ivar, om, x, XA) is None
+
+
+def test_nod_substitute_only_nod_orders():
+    tset = _slits()
+    om = _omask(tset)
+    a, ia = _frame(tset, XA, 1)
+    b, ib = _frame(tset, XB, 2)
+    ib = ib * 0.5
+    ib[3, 410] = 0.0                                          # a bad partner pixel (order 11)
+    sky = np.where(om > 0, SKY - 1.0, 0.0).astype(np.float32)
+    neg = np.zeros(a.shape, bool)
+    neg[:, 413:416] = True
+    s2, i2, k2 = NOD.nod_substitute(a, ia, sky, b, ib, om, (11,), RN, neg_mask=neg)
+    sel = om == 11
+    assert np.array_equal(s2[~sel], a[~sel]) and np.array_equal(i2[~sel], ia[~sel]) and np.array_equal(k2[~sel],
+                                                                                                         sky[~sel])
+    np.testing.assert_allclose((s2 - k2)[sel], (a - b)[sel], atol=2e-3)       # img - sky = D
+    np.testing.assert_allclose(k2[sel], 2 * sky[sel] + RN ** 2, rtol=1e-6)      # both frames' sky + extra RN
+    ok = sel & ~neg & (ib > 0)
+    np.testing.assert_allclose(i2[ok], 1 / (1 / ia[ok] + 1 / ib[ok]), rtol=1e-6)
+    assert i2[3, 410] == 0 and np.all(i2[sel & neg] == 0)
+
+
+def test_negative_trace_mask():
+    tset = _slits()
+    left, right = (t.eval() for t in tset)
+    o = _objstr(tset)
+    m = NOD.negative_trace_mask(o, left, right, (11,), XB - XA, NX)
+    xneg = left[20] + XB * (right[20] - left[20])              # ~413.8; half width max(2*1.5, 2) = 3
+    cols = np.flatnonzero(m[10])
+    assert cols.min() == int(np.ceil(xneg[0] - 3)) and cols.max() == int(np.floor(xneg[0] + 3))
+    assert not m[:, :400].any()
+
+
+# ---------------------------------------------------------------- pipeline integration
+@pytest.fixture
+def nodpipe(monkeypatch):
+    tset = _slits()
+    import firehose_pyro.echelle.ordermask as OM
+    monkeypatch.setattr(OM, "ordermask", lambda ts, **kw: _omask(ts))
+    frames = {"fire_0029.fits": _frame(tset, XB, 5), "fire_0031.fits": _frame(tset, XA, 4, amp=180.0)}
+    fs = FireStruct([_rec(29), _rec(30), _rec(31), _rec(32, exptime=60.0)])
+    pipe = P.FirePipe(fs, "/nonexistent", rawdir="/raw")
+    procs = []
+
+    def fake_proc(path, pixflat, illum, maskbadpix=True, telluric=False):
+        procs.append((path, pixflat, illum))
+        f, i = frames[path.split("/")[-1]]
+        return SimpleNamespace(flux=f, ivar=i, hdr=fits.Header())
+    monkeypatch.setattr(pipe, "_proc", fake_proc)
+    a, ia = _frame(tset, XA, 1)
+    sky = np.where(_omask(tset) > 0, SKY, 0.0).astype(np.float32)
+    hdr = fits.Header({"NRAMP": 8})
+    return SimpleNamespace(pipe=pipe, fs=fs, tset=tset, a=a, ia=ia, sky=sky, hdr=hdr, procs=procs, frames=frames)
+
+
+def test_pipeline_nod_subtract_picks_partner_and_records_it(nodpipe):
+    n = nodpipe
+    o = _objstr(n.tset)
+    s2, i2, k2, h2 = n.pipe._nod_subtract(n.fs[1], "0030", n.a, n.ia, n.sky, n.hdr, o, n.tset, "PF", "IL")
+    assert [p[0] for p in n.procs] == ["/raw/fire_0031.fits", "/raw/fire_0029.fits"]   # same flats as science
+    assert all(p[1:] == ("PF", "IL") for p in n.procs)
+    assert h2["NODPART"] == "fire_0029.fits" and h2["NODORDS"] == "11" and abs(h2["NODXNEG"] - XB) < 0.03
+    assert any("Nod subtraction" in str(c) for c in h2["HISTORY"])
+    assert "NODPART" not in n.hdr                                              # input header untouched
+    sel = _omask(n.tset) == 11
+    assert np.array_equal(s2[~sel], n.a[~sel])
+    b = n.frames["fire_0029.fits"][0]
+    np.testing.assert_allclose((s2 - k2)[sel], (n.a - b)[sel], atol=2e-3)
+    assert np.all(i2[10, 412:416] == 0)                                        # partner's negative trace
+
+
+def test_pipeline_nod_fallback_without_partner(nodpipe):
+    n = nodpipe
+    del n.frames["fire_0029.fits"]
+    n.pipe.nod_candidates_given["fire_0030.fits"] = ["fire_0031.fits"]          # as a parallel task gets them
+    o = _objstr(n.tset)
+    s2, i2, k2, h2 = n.pipe._nod_subtract(n.fs[1], "0030", n.a, n.ia, n.sky, n.hdr, o, n.tset, "PF", "IL")
+    assert s2 is n.a and i2 is n.ia and k2 is n.sky
+    assert h2["NODPART"] == "NONE" and "sky model" in str(h2["HISTORY"])
+
+
+# ---------------------------------------------------------------- prefs, CLI
+def test_prefs_and_cli(tmp_path, monkeypatch):
+    assert P.PipelinePrefs().nod_orders == (11,)
+    assert P.PipelinePrefs.idl2019().nod_orders == ()
+    assert P.PipelinePrefs(nod_orders=[12, 11]).nod_orders == (11, 12)
+    assert P.PipelinePrefs().replace(nod_orders="none").nod_orders == ()
+    assert P.parse_nod_orders("11, 12") == (11, 12) and P.parse_nod_orders(11) == (11,)
+    with pytest.raises(ValueError):
+        P.parse_nod_orders("40")
+    f = tmp_path / "p.toml"
+    f.write_text('[pipeline]\nnod_orders = "none"\n')
+    assert P.PipelinePrefs.from_toml(f).nod_orders == ()
+    f.write_text("nod_orders = [11, 12]\n")
+    assert P.PipelinePrefs.from_toml(f).nod_orders == (11, 12)
+
+    fs = FireStruct([_rec(30, tfiles="")])
+    fs.write(str(tmp_path / "fs.fits"))
+    seen = []
+    monkeypatch.setattr(P.FirePipe, "run", lambda self, targets=None, frames=None: (seen.append(self.prefs),
+                                                                                    P.PipelineResult())[1])
+    base = [str(tmp_path / "fs.fits"), "--redux", str(tmp_path / "red"), "-q"]
+    for extra, want in ((["--nod-orders", "none"], ()), (["--nod-orders", "11", "12"], (11, 12)),
+                        (["--idl2019"], ()), ([], (11,)), (["--idl2019", "--nod-orders", "11"], (11,))):
+        cli.main(base + extra)
+        assert seen[-1].nod_orders == want
+    assert cli.main(base + ["--nod-orders", "5"]) == 2

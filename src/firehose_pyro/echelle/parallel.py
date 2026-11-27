@@ -21,7 +21,9 @@ Flow (:func:`run_parallel`, on the *coordinator*, i.e. the calling thread):
    products to disk, and returns a :class:`FrameOutcome` (the :class:`ExposureResult`-s and the
    record fields that ``fire_get`` set on its copy). **Only the coordinator modifies the
    FireStruct**: it applies those field updates to the real record when the task's outcome
-   arrives.
+   arrives. With ``prefs.nod_orders`` the coordinator also passes the frame's nod-partner
+   candidates (raw file names, :func:`firehose_pyro.echelle.nod.nod_candidates`), since a task's
+   FireStruct holds only its own record.
 4. **Tellurics shared by several science frames** are reduced once: a task claims each telluric
    from the run's :class:`RunControl` actor before reducing it, and skips it ("already visited")
    when another task has it or has finished it (serial: ``tellsdone``). A claim whose reduction did
@@ -277,6 +279,9 @@ class FrameTask:
     prefs: PipelinePrefs
     prebuilt_arcs: dict[str, str | None] = field(default_factory=dict)
     label: str = ""
+    #: nod-partner candidates (raw FITSFILE names, nearest first; ``prefs.nod_orders``), from the
+    #: coordinator's FireStruct
+    nod_candidates: list[str] | None = None
 
 
 @dataclass
@@ -360,6 +365,8 @@ def reduce_frame_task(task: FrameTask, control) -> FrameOutcome:
     pipe = _TaskPipe(FireStruct([rec]), task.reduxdir, rawdir=task.rawdir, prefs=task.prefs, callbacks=cb,
                      control=control)
     pipe.prebuilt_arcs = dict(task.prebuilt_arcs)
+    if task.nod_candidates is not None:
+        pipe.nod_candidates_given[rec.fitsfile.strip()] = list(task.nod_candidates)
     result = PipelineResult()
     stopped = False
     try:
@@ -534,7 +541,8 @@ class ParallelRun:
             prebuilt = prebuild_shared_arcs(pipe, [pipe.fs[i] for i, _ in todo])
         prebuilt = {**pipe.prebuilt_arcs, **prebuilt}
         tasks = deque(FrameTask(k, i, pipe.fs[i].copy(), str(pipe.reduxdir),
-                                None if pipe.rawdir is None else str(pipe.rawdir), prefs, prebuilt, label)
+                                None if pipe.rawdir is None else str(pipe.rawdir), prefs, prebuilt, label,
+                                pipe.nod_candidates(pipe.fs[i]) if prefs.nod_orders else None)
                       for k, (i, label) in enumerate(todo))
         if self.executor is None:
             self.executor = RayExecutor(prefs, done=pipe.tellsdone)

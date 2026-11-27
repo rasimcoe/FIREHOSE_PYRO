@@ -1,0 +1,266 @@
+"""Nod-partner (A-B) sky subtraction for selected orders (not in IDL FIREHOSE).
+
+**Port deviation (owner decision 2026-11-27, PUNCHLIST 59).** IDL FIREHOSE models the sky of
+every order from the science frame alone (``fire_skymodel`` + ``fire_localskysub``). In order
+11 (K band, ~22800-25200 A) the thermal sky is 2000-6000 counts/px, 5-20x a faint quasar, and the
+object's wings fill most of the short slit, so a single-frame sky model cannot pin down the sky
+under the object: reasonable modelling choices move the order-11 flux by a factor ~3, and the
+order 12/11 junction jumps. All FIRE science sequences are nodded along the slit (ABBA), so for
+the orders in ``PipelinePrefs.nod_orders`` (default ``(11,)``; ``()`` with ``--idl2019``, which is
+the IDL behaviour) the pipeline subtracts the nod partner instead. The owner keeps the sky model
+everywhere else, because A-B costs sqrt(2) in noise in the read-noise-limited orders.
+
+Partner selection (:func:`nod_candidates`, :func:`verify_partner`): candidates are the SCIENCE
+records of the same OBJECT with EXPTIME within 1%, excluding the frame itself (and ``USE = 0``
+frames when ``honor_use``), ordered by distance in frame number (ties: the later frame). Each
+candidate is processed exactly like the science frame (same pixel and illumination flats), and
+the difference ``D = sci - partner`` is collapsed along the slit in order 15 (good S/N, low sky):
+the median of ``D`` in bins of slit fraction. The candidate is accepted if the most negative bin
+``x_neg`` is more than 0.15 of the slit from the science object's ``XFRACPOS`` and below
+``-3 sigma`` (sigma = 1.4826 x MAD of the binned profile). The header keyword SLITPOS is not used
+(it is unreliable: e.g. 3050 says B but is at A). The first accepted candidate wins; if none,
+the frame keeps the sky model in all orders (``NODPART = 'NONE'``).
+
+Substitution (:func:`nod_substitute`), on the pixels of the nod orders of the FSR order mask only,
+before ``fire_echextobj`` (which is unchanged):
+
+* ``sciimg' = D + Svar`` and ``skyimage' = Svar`` with ``Svar = 2 * sky_A + rn**2`` (the science
+  frame's global sky model stands in for ``sky_A + sky_B``; ``rn`` = the frame's read noise from
+  READMODE/NRAMP). Then ``sciimg' - skyimage' = D`` is the data, while the variance models of
+  ``fire_localskysub`` and ``x_extobjopt`` (built from the "sky" image plus one read-noise term)
+  include the sky and read noise of both frames. The local sky fit then only models the small sky
+  change between the two exposures.
+* ``sciivar' = 1 / (1/ivar_A + 1/ivar_B)`` (0 where either is 0), and 0 within
+  ``max(2 FWHM, aperture)`` pixels of the partner's negative trace
+  (``trace_B = trace_A + (x_neg - x_obj) * slit width``, row by row).
+
+Consequences: in the nod orders the ``Final`` sky image (ext 2) and the ``SKY`` column of the
+object file hold ``Svar`` (about twice the sky), not the sky, and ``Final`` ext 0 holds
+``D + Svar``; ``sciimg - skyimage`` is the sky-subtracted frame as everywhere. Provenance goes in
+the ``Final`` and ``Obj`` headers (:func:`provenance_cards`): ``NODPART``, ``NODORDS``,
+``NODXNEG`` and a HISTORY line. Tellurics are not nod-subtracted (short exposures, sky negligible).
+
+Images are numpy ``[y, x]`` (spectral row, spatial column), as in the rest of the pipeline.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from firehose_pyro.io.naming import fitnum
+
+log = logging.getLogger(__name__)
+
+VERIFY_ORDER = 15            # order used to verify a partner (good S/N, low sky)
+MIN_SEPARATION = 0.15        # |x_neg - x_obj| (slit fraction) for an opposite-nod partner
+MIN_SIGNIFICANCE = 3.0       # negative peak below -3 sigma of the collapsed profile
+EXPTIME_TOL = 0.01           # relative EXPTIME match
+NBIN = 40                    # slit-fraction bins of the collapsed profile
+EDGE = 0.05                  # slit-fraction bins this close to an edge are not searched
+
+
+def _frame_number(name: str) -> int | None:
+    n = fitnum(str(name))
+    try:
+        v = int(n)
+    except ValueError:
+        return None
+    return v if v >= 0 else None
+
+
+def nod_candidates(fs, rec, honor_use: bool = True) -> list[str]:
+    """Possible nod partners of science record ``rec`` in FireStruct ``fs``: ``FITSFILE`` names of
+    the SCIENCE records of the same OBJECT with EXPTIME within 1%, excluding ``rec`` itself (and
+    ``USE = 0`` records when ``honor_use``), nearest frame number first (ties: the later frame)."""
+    me = _frame_number(rec.fitsfile)
+    obj = rec.object.strip()
+    t0 = float(rec.exptime)
+    out = []
+    for r in fs:
+        if r.exptype.strip().upper() != "SCIENCE" or r.object.strip() != obj:
+            continue
+        n = _frame_number(r.fitsfile)
+        if n is None or n == me or r.fitsfile.strip() == rec.fitsfile.strip():
+            continue
+        if honor_use and int(getattr(r, "use", 1)) == 0:
+            continue
+        t = float(r.exptime)
+        if t0 <= 0 or abs(t - t0) > EXPTIME_TOL * t0:
+            continue
+        out.append((abs(n - me) if me is not None else n, -n, r.fitsfile.strip()))
+    return [name for _, _, name in sorted(out)]
+
+
+@dataclass
+class PartnerCheck:
+    """Result of :func:`verify_partner`."""
+    ok: bool
+    x_neg: float          # slit fraction of the most negative bin of the collapsed difference
+    signif: float         # (profile minimum - median) / sigma (negative for a real negative trace)
+    separation: float     # |x_neg - x_obj|
+    reason: str = ""
+
+
+def collapse_profile(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, nbin: int = NBIN
+                     ) -> tuple[np.ndarray, np.ndarray]:
+    """Median of ``diff[good]`` in ``nbin`` bins of slit fraction ``ximg``: (bin centres, profile; NaN if empty)."""
+    x = ximg[good]
+    d = diff[good]
+    b = np.clip((x * nbin).astype(np.int64), 0, nbin - 1)
+    order = np.argsort(b, kind="stable")
+    b, d = b[order], d[order]
+    edges = np.searchsorted(b, np.arange(nbin + 1))
+    prof = np.full(nbin, np.nan)
+    for i in range(nbin):
+        if edges[i + 1] > edges[i]:
+            prof[i] = np.median(d[edges[i]:edges[i + 1]])
+    return (np.arange(nbin) + 0.5) / nbin, prof
+
+
+def verify_partner(diff: np.ndarray, good: np.ndarray, ximg: np.ndarray, x_obj: float,
+                   min_sep: float = MIN_SEPARATION, min_sig: float = MIN_SIGNIFICANCE,
+                   nbin: int = NBIN) -> PartnerCheck:
+    """Is the difference image ``diff = sci - partner`` that of an opposite-nod partner?
+
+    ``good``: the pixels of the verification order (order 15 of the FSR mask, good in both
+    frames); ``ximg``: slit fraction (``slits2x``); ``x_obj``: the science object's ``XFRACPOS``.
+    """
+    xc, prof = collapse_profile(diff, good, ximg, nbin)
+    ok = np.isfinite(prof)
+    if ok.sum() < 5:
+        return PartnerCheck(False, np.nan, 0.0, 0.0, "too few pixels in the verification order")
+    med = float(np.median(prof[ok]))
+    sig = 1.4826 * float(np.median(np.abs(prof[ok] - med)))
+    search = ok & (xc > EDGE) & (xc < 1.0 - EDGE)
+    if not search.any():
+        return PartnerCheck(False, np.nan, 0.0, 0.0, "no interior bins")
+    i = int(np.flatnonzero(search)[np.argmin(prof[search])])
+    x_neg = float(xc[i])
+    signif = (float(prof[i]) - med) / sig if sig > 0 else (-np.inf if prof[i] < med else 0.0)
+    sep = abs(x_neg - float(x_obj))
+    if sep <= min_sep:
+        return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f}, same position as the object")
+    if not signif < -min_sig:
+        return PartnerCheck(False, x_neg, signif, sep, f"negative peak at {x_neg:.2f} not significant "
+                                                       f"({signif:.1f} sigma)")
+    return PartnerCheck(True, x_neg, signif, sep)
+
+
+def order_row(objstr: np.ndarray, order: int) -> int:
+    """Row of the (first) object in ``objstr`` for echelle order ``order`` (``ORDER`` = 31 - order)."""
+    return int(np.flatnonzero(objstr["ORDER"] == 31 - order)[0])
+
+
+def object_xfrac(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarray, order: int = VERIFY_ORDER) -> float:
+    """The object's slit fraction in ``order``: ``XFRACPOS`` from ``fire_findobj``, or (if that is
+    not set, e.g. hand-placed apertures) the median of ``(TRACE - left) / (right - left)``."""
+    r = order_row(objstr, order)
+    xf = float(objstr["XFRACPOS"][r])
+    if xf > 0:
+        return xf
+    qq = 31 - order
+    ny = slit_l.shape[1]
+    trc = np.asarray(objstr["TRACE"][r][:ny], dtype=np.float64)
+    return float(np.median((trc - slit_l[qq]) / (slit_r[qq] - slit_l[qq])))
+
+
+@dataclass
+class NodPartner:
+    """The accepted partner: name, processed frame, verification."""
+    name: str
+    flux: np.ndarray
+    ivar: np.ndarray
+    check: PartnerCheck
+    x_obj: float
+
+
+def select_partner(candidates: Sequence[str], load: Callable[[str], tuple[np.ndarray, np.ndarray]],
+                   sciimg: np.ndarray, sciivar: np.ndarray, omask: np.ndarray, ximg: np.ndarray, x_obj: float,
+                   order: int = VERIFY_ORDER, label: str = "") -> NodPartner | None:
+    """First candidate that :func:`verify_partner` accepts (``load(name) -> (flux, ivar)``
+    processes it like the science frame); None if none does. Only one candidate frame is held at
+    a time."""
+    for name in candidates:
+        try:
+            flux, ivar = load(name)
+        except Exception as e:            # noqa: BLE001 - a bad candidate just isn't a partner
+            log.warning("%snod candidate %s could not be processed (%s: %s)", label, name, type(e).__name__, e)
+            continue
+        good = (omask == order) & (sciivar > 0) & (ivar > 0) & (ximg > 0)
+        chk = verify_partner(sciimg - flux, good, ximg, x_obj)
+        if chk.ok:
+            return NodPartner(name, flux, ivar, chk, float(x_obj))
+        log.info("%snod candidate %s rejected: %s", label, os.path.basename(name), chk.reason)
+    return None
+
+
+def negative_trace_mask(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarray, orders: Sequence[int],
+                        dx: float, nx: int) -> np.ndarray:
+    """Pixels within ``max(2 FWHM, aperture)`` of the partner's negative trace in ``orders``.
+
+    ``slit_l``/``slit_r``: order edges, ``(norders, ny)`` (trace index ``31 - order``); the
+    negative trace is ``TRACE + dx * (right - left)`` row by row (``dx`` in slit fraction).
+    """
+    ny = slit_l.shape[1]
+    mask = np.zeros((ny, nx), dtype=bool)
+    cols = np.arange(nx)[None, :]
+    for o in orders:
+        r = order_row(objstr, o)
+        qq = 31 - o
+        trc = np.asarray(objstr["TRACE"][r][:ny], dtype=np.float64)
+        width = (slit_r[qq] - slit_l[qq]).astype(np.float64)
+        neg = trc + dx * width
+        fwhm = float(objstr["FWHM"][r])
+        if not fwhm > 0:
+            fwhm = 0.12 * float(np.median(width))
+        hw = max(2.0 * fwhm, float(np.max(objstr["APER"][r])))
+        mask |= np.abs(cols - neg[:, None]) <= hw
+    return mask
+
+
+def nod_substitute(sciimg: np.ndarray, sciivar: np.ndarray, skyimage: np.ndarray, partner_img: np.ndarray,
+                   partner_ivar: np.ndarray, omask: np.ndarray, orders: Sequence[int], readnoise: float,
+                   neg_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(sciimg', sciivar', skyimage')`` with the nod orders replaced (module docstring); other pixels untouched."""
+    sel = np.isin(omask, [int(o) for o in orders])
+    sci = np.array(sciimg, dtype=np.float32, copy=True)
+    ivar = np.array(sciivar, dtype=np.float32, copy=True)
+    sky = np.array(skyimage, dtype=np.float32, copy=True)
+    svar = 2.0 * np.asarray(skyimage, dtype=np.float64)[sel] + float(readnoise) ** 2
+    d = np.asarray(sciimg, dtype=np.float64)[sel] - np.asarray(partner_img, dtype=np.float64)[sel]
+    sci[sel] = d + svar
+    sky[sel] = svar
+    a = np.asarray(sciivar, dtype=np.float64)[sel]
+    b = np.asarray(partner_ivar, dtype=np.float64)[sel]
+    good = (a > 0) & (b > 0)
+    comb = np.zeros(a.shape)
+    comb[good] = 1.0 / (1.0 / a[good] + 1.0 / b[good])
+    if neg_mask is not None:
+        comb[neg_mask[sel]] = 0.0
+    ivar[sel] = comb
+    return sci, ivar, sky
+
+
+def provenance_cards(hdr, partner: NodPartner | None, orders: Sequence[int]) -> None:
+    """Record the pairing in ``hdr`` (the science header that ``Final`` and ``Obj`` files get)."""
+    ords = ",".join(str(o) for o in orders)
+    if partner is None:
+        hdr["NODPART"] = ("NONE", "no nod partner found")
+        hdr["NODORDS"] = (ords, "orders meant for nod subtraction")
+        hdr.add_history(f"Nod subtraction: no valid partner found; sky model used in order(s) {ords}")
+        return
+    name = os.path.basename(partner.name)
+    hdr["NODPART"] = (name, "nod partner subtracted in NODORDS")
+    hdr["NODORDS"] = (ords, "orders sky-subtracted by A-B")
+    hdr["NODXNEG"] = (round(partner.check.x_neg, 4), f"partner slit position in order {VERIFY_ORDER}")
+    hdr["NODXOBJ"] = (round(partner.x_obj, 4), f"object slit position in order {VERIFY_ORDER}")
+    hdr.add_history(f"Nod subtraction: {name} subtracted in order(s) {ords} (partner at slit fraction "
+                    f"{partner.check.x_neg:.2f}, object at {partner.x_obj:.2f})")
+
+
+__all__ = ["nod_candidates", "verify_partner", "collapse_profile", "select_partner", "negative_trace_mask",
+           "nod_substitute", "provenance_cards", "NodPartner", "PartnerCheck"]
