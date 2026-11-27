@@ -30,6 +30,7 @@ fixed by default; group 3 items 5 (archive shift `auto`) and 14 (tweak 0.8) set 
 | 2, 27, 55 | already fixed (flat region, helio, aperture xprof) | confirm |
 
 ## 3. Quick decisions: canonical defaults (moving away from the 2019 IDL)
+**Done 2026-11-27**: decisions recorded at the end of `PUNCHLIST.md` ("Owner decisions").
 | # | Setting | Recommendation |
 |---|---|---|
 | 5 | archive shift 34 → `auto` (measured, 44 + drift) | **auto** (34 is wrong for 2019-era data) |

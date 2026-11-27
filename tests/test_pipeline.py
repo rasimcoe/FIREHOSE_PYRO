@@ -99,7 +99,8 @@ def test_select_frames_targets_frames_ranges():
     fs = FireStruct([_sci(30, "A"), _sci(31, "B"), _sci(32, "A", use=0),
                      FireRecord(fitsfile="fire_0020.fits", exptype="TELL", object="A")])
     assert P.science_targets(fs) == ["A", "B"]
-    assert P.select_frames(fs) == [("A", [0, 2]), ("B", [1])]          # USE is not consulted (IDL)
+    assert P.select_frames(fs) == [("A", [0]), ("B", [1])]             # USE = 0 skipped (default)
+    assert P.select_frames(fs, honor_use=False) == [("A", [0, 2]), ("B", [1])]   # IDL ignores USE
     assert P.select_frames(fs, targets=["B", "C"]) == [("B", [1]), ("C", [])]
     assert P.select_frames(fs, frames=["31"]) == [("B", [1])]
     assert P.select_frames(fs, frames=["0030-0031"]) == [("A", [0]), ("B", [1])]

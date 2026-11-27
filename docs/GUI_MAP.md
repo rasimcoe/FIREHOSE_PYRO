@@ -151,6 +151,8 @@ Non-modal, changes apply immediately (as the IDL `COMMON share` variables), "Exi
 | (`extverb`, no widget in IDL) | port adds Spectral Extraction ▸ "User interaction": Automated / Inspect Results | `chkext` 0/1 |
 | "?" buttons (`x_helpwidg`) | non-modal `QMessageBox`, IDL text | |
 | Exit Prefs (`quit_prefs`) | closes | |
+| (new) "Save global sky model" in Spectral Extraction | `PipelinePrefs.save_global_sky` (off) | not in IDL (PUNCHLIST 36) |
+| (new) "Advanced (not in IDL FIREHOSE)" frame | IDL-bug fixes, archive shift, tweak level, row cuts, illumination flat, OH/ThAr, USE flag, order-11 offset, heliocentric mode, gain → `PipelinePrefs` | not in IDL (PUNCHLIST 45); `--idl2019` preselects the 2019 values |
 
 Port options not in the IDL dialog (`oh_from_struct`, `archive_shift`, `tweak_level`, ...) come
 from `firehose --idl2019` / `--prefs prefs.toml` (`FirehoseWindow.base_prefs`); the dialog sets

@@ -248,6 +248,30 @@ def test_prefs_map_to_pipeline_prefs(app):
     assert logging.getLogger("firehose_pyro.echelle.findobj").level == logging.DEBUG
     d.findverb.setCurrentIndex(0)
     logging.getLogger("firehose_pyro.echelle.findobj").setLevel(logging.NOTSET)
+
+
+def test_prefs_advanced_section_edits_base_prefs(app):
+    from types import SimpleNamespace
+
+    from firehose_pyro.gui.prefs_dialog import ADVANCED
+    hook = SimpleNamespace(fix_idl_bugs=True)
+    owner = SimpleNamespace(base_prefs=PipelinePrefs(), telluric_interactive_hook=hook)
+    d = PrefsDialog(GuiPrefs(), owner=owner)
+    assert len(d.advanced) == len(ADVANCED) and not d.gsky.isChecked()
+    assert d.advanced["Known IDL bugs"].currentIndex() == 0            # defaults shown
+    d.gsky.setChecked(True)
+    d.advanced["Known IDL bugs"].setCurrentIndex(1)
+    d.advanced["Archive shift (order mask)"].setCurrentIndex(2)
+    d.advanced["Illumination flat"].setCurrentIndex(1)
+    d.advanced["Order 29-31 row cuts"].setCurrentIndex(1)
+    p = owner.base_prefs
+    assert p.save_global_sky and not p.fix_idl_bugs and p.archive_shift == 44 and p.row_cuts == "idl"
+    assert not p.apply_illumflat and p.apply_illumflat_telluric
+    assert hook.fix_idl_bugs is False                                  # telluric panels follow
+    d2 = PrefsDialog(GuiPrefs(), owner=SimpleNamespace(base_prefs=PipelinePrefs.idl2019()))
+    assert d2.advanced["Known IDL bugs"].currentIndex() == 1           # --idl2019 shown as such
+    assert d2.advanced["Illumination flat"].currentIndex() == 1
+    assert PrefsDialog(GuiPrefs()).gsky is None                        # no owner: IDL dialog only
     d.close()
 
 

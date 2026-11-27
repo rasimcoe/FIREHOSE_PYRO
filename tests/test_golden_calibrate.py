@@ -63,7 +63,8 @@ def night3(tmp_path_factory):
         return Path(reuse)
     out = Path(reuse) if reuse else tmp_path_factory.mktemp("e2e_night3")
     calibrate_night(BUNDLE / "redux" / "firestrct.fits", BUNDLE / "raw", out, "fire_3010.fits", "fire_3002.fits",
-                    archive_shift="auto", tweak_level=0.8, oh_from_struct=True, fix_idl_bugs=False)
+                    archive_shift="auto", tweak_level=0.8, oh_from_struct=True, fix_idl_bugs=False,
+                    row_cuts="idl")
     return out
 
 

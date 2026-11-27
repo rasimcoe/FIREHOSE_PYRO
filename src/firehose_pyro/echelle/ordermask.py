@@ -31,6 +31,10 @@ is why it is not the default).
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
+import inspect
 from functools import cache
 
 import numpy as np
@@ -38,6 +42,37 @@ from astropy.io import fits
 
 from firehose_pyro.echelle.traceset import SlitSet, TraceSet
 from firehose_pyro.paths import data_path
+
+#: Default ``row_cuts`` for :func:`ordermask` calls that don't pass one. ``'idl'`` for library
+#: calls (golden parity); the pipeline and ``calibrate_night`` set their preference with
+#: :func:`use_row_cuts` (default ``'auto'``, PUNCHLIST 13b).
+_ROW_CUTS: contextvars.ContextVar[str] = contextvars.ContextVar("row_cuts", default="idl")
+
+
+@contextlib.contextmanager
+def use_row_cuts(value: str):
+    """Within the block, :func:`ordermask` calls without ``row_cuts`` use ``value``."""
+    if value not in ("idl", "auto"):
+        raise ValueError(f"row_cuts must be 'idl' or 'auto', not {value!r}")
+    token = _ROW_CUTS.set(value)
+    try:
+        yield
+    finally:
+        _ROW_CUTS.reset(token)
+
+
+def row_cuts_from_kwarg(fn):
+    """Decorator: run ``fn`` under :func:`use_row_cuts` with its own ``row_cuts`` argument."""
+    sig = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        bound = sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+        with use_row_cuts(bound.arguments["row_cuts"]):
+            return fn(*args, **kwargs)
+    return wrapper
+
 
 NORDERS = 21
 FIRST_ORDER = 11
@@ -146,7 +181,7 @@ def order_lam0(cryo_factor: float = CRYO_DEFAULT) -> tuple[np.ndarray, np.ndarra
 def ordermask(tset_slits: tuple[TraceSet, TraceSet], fsr: bool = False, cryo_factor: float | None = None,
               width: float | None = None, left_pad: float = 0.0, right_pad: float = 0.0,
               archive_shift: int | str = "auto", archive_row_shift: int = 0, edge_kind: str = "orders",
-              row_cuts: str = "idl") -> np.ndarray:
+              row_cuts: str | None = None) -> np.ndarray:
     """Port of ``Flat/fire_ordermask.pro`` (``fire_ordermask``): order-number image, int16 ``(ny, nx)``.
 
     ``fsr=True`` zeroes rows outside ``lam0 +/- width*FSR`` of each order,
@@ -160,8 +195,11 @@ def ordermask(tset_slits: tuple[TraceSet, TraceSet], fsr: bool = False, cryo_fac
     ``archive_shift`` (IDL: 0). ``edge_kind`` says which
     edges ``tset_slits`` holds, for the auto measurement: ``'orders'`` (padded and
     flat-tweaked, as stored in ``Orders_*.fits``) or ``'traced'`` (raw traces).
-    ``row_cuts``: ``'idl'`` (hand-set rows) or ``'auto'`` (from the left edges).
+    ``row_cuts``: ``'idl'`` (hand-set rows) or ``'auto'`` (from the left edges); None = the
+    context default (:func:`use_row_cuts`; ``'idl'`` outside the pipeline).
     """
+    if row_cuts is None:
+        row_cuts = _ROW_CUTS.get()
     if width is None or width == 0:
         width = WIDTH_DEFAULT
     elif width < 0:

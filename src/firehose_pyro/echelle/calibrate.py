@@ -59,7 +59,7 @@ from astropy.io import fits
 
 from firehose_pyro.echelle import flat as F
 from firehose_pyro.echelle import tilts, wavecal
-from firehose_pyro.echelle.ordermask import ordermask
+from firehose_pyro.echelle.ordermask import ordermask, row_cuts_from_kwarg
 from firehose_pyro.echelle.proc import proc
 from firehose_pyro.echelle.trace import findslits
 from firehose_pyro.echelle.traceset import SlitSet, read_orders, write_orders
@@ -187,6 +187,7 @@ def run_arc(job: ArcJob, slits: SlitSet, omask_fsr: np.ndarray, outdir: Path, ch
     return ArcProduct(job.name, job.lamp, arcfits, arcsol, arcimg, sol, ohcorr)
 
 
+@row_cuts_from_kwarg
 def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.PathLike,
                     outdir: str | os.PathLike, traceflat: str, tilt_arc: str,
                     pixflats: Sequence[str] | None = None, illumflats: Sequence[str] | None = None,
@@ -194,8 +195,11 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
                     archive_shift: int | str = "auto", tweak_level: float = F.TWEAK_LEVEL,
                     oh_from_struct: bool = True, orderfile: str | os.PathLike | None = None,
                     chk: Callable | None = None, flat_chk: Callable | None = None,
-                    fix_idl_bugs: bool = True) -> CalibResult:
+                    fix_idl_bugs: bool = True, row_cuts: str = "auto") -> CalibResult:
     """Calibrate one night from raw frames; products go to ``outdir/Flat`` and ``outdir/Arcs``.
+
+    ``row_cuts``: order 29–31 row cuts of the non-FSR order masks (``'auto'`` default,
+    ``'idl'`` = Jan 2019; :func:`firehose_pyro.echelle.ordermask.use_row_cuts`).
 
     Parameters
     ----------

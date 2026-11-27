@@ -971,8 +971,10 @@ class FirehoseWindow(QMainWindow):
             token.check()
             chk = self.trace_chk if show else None
             edit = self.trace_edit_hook if inter else None
-            return findslits(files, orderfile=orderfile, ordr_str_file=ostrfile, image=image, clobber=True,
-                             archive_shift=archive_shift, edit_edges=edit, chk=chk)
+            from firehose_pyro.echelle.ordermask import use_row_cuts
+            with use_row_cuts(self.base_prefs.row_cuts):
+                return findslits(files, orderfile=orderfile, ordr_str_file=ostrfile, image=image, clobber=True,
+                                 archive_shift=archive_shift, edit_edges=edit, chk=chk)
 
         self.run_job("fire_findslits", work,
                      lambda res, el: self.say("Orders have been traced." + str_time(el) + f"  ({orderfile})"))
@@ -1034,7 +1036,7 @@ class FirehoseWindow(QMainWindow):
                                    traceflat=omsk[0], tilt_arc=arc[0], pixflats=flats, illumflats=illums,
                                    steps=("tilts", "flats"), orderfile=omsk[0], archive_shift=base.archive_shift,
                                    tweak_level=base.tweak_level, flat_chk=flat_chk,
-                                   fix_idl_bugs=base.fix_idl_bugs)
+                                   fix_idl_bugs=base.fix_idl_bugs, row_cuts=base.row_cuts)
 
         def done(res, el):
             self.say("...done generating Flat Field!" + str_time(el))
@@ -1173,7 +1175,7 @@ class FirehoseWindow(QMainWindow):
     # ================================================================ extract tab
     def on_fire_pipe_preferences(self) -> None:
         if self.prefs_dialog is None:
-            self.prefs_dialog = PrefsDialog(self.gui_prefs, self)
+            self.prefs_dialog = PrefsDialog(self.gui_prefs, self, owner=self)
         self.prefs_dialog.show()
         self.prefs_dialog.raise_()
 

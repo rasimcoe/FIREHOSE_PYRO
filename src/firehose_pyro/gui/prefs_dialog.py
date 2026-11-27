@@ -54,6 +54,46 @@ FIND_OPTIONS = ["Automated", "Inspect Results", "Interactive/User Fit", "Interpo
 EXT_OPTIONS = ["Optimal (Faint objs)", "Boxcar (Bright objs)"]
 EXTCHK_OPTIONS = ["Automated", "Inspect Results"]
 
+#: Advanced (port) options: (label, PipelinePrefs field(s), [(choice text, {field: value})], tooltip).
+#: Not in the IDL dialog (owner decision 2026-11-27, PUNCHLIST 45).
+ADVANCED = [
+    ("Known IDL bugs", [("Fix (default)", {"fix_idl_bugs": True}), ("Reproduce (IDL 2019)", {"fix_idl_bugs": False})],
+     "Fix the known IDL bugs (tilts, wavecal, sky, extraction, telluric, combine; PUNCHLIST 9-52)"),
+    ("Archive shift (order mask)", [("auto (measured)", {"archive_shift": "auto"}),
+                                    ("34 (source)", {"archive_shift": 34}),
+                                    ("44 (Jan 2019)", {"archive_shift": 44})],
+     "Column shift of the archived wavelength map used to trim each order (PUNCHLIST 5)"),
+    ("Flat edge-tweak threshold", [("0.8", {"tweak_level": 0.8}), ("0.9 (source)", {"tweak_level": 0.9})],
+     "Order edges move in to where the illumination drops below this fraction of peak (PUNCHLIST 14)"),
+    ("Order 29-31 row cuts", [("auto (from traces)", {"row_cuts": "auto"}), ("IDL (fixed rows)", {"row_cuts": "idl"})],
+     "Rows cut from orders 29-31 in the order masks (PUNCHLIST 13b)"),
+    ("Illumination flat", [("All frames", {"apply_illumflat": True, "apply_illumflat_telluric": True}),
+                           ("Tellurics only (2019)", {"apply_illumflat": False, "apply_illumflat_telluric": True}),
+                           ("None", {"apply_illumflat": False, "apply_illumflat_telluric": False})],
+     "Which frames are divided by the illumination flat (PUNCHLIST 33)"),
+    ("Arc calibration", [("OH/ThAr from firestrct", {"oh_from_struct": True}),
+                         ("ThAr everywhere (source hack)", {"oh_from_struct": False})],
+     "Use each frame's OH_CAL flag (OH for long science exposures) (PUNCHLIST 18)"),
+    ("Frames with USE = 0", [("Skip", {"honor_use": True}), ("Reduce (IDL)", {"honor_use": False})],
+     "Honour the firestrct USE flag when choosing frames (PUNCHLIST 37)"),
+    ("Order 11 object position", [("Trace", {"last_order_xfrac_offset": None}),
+                                  ("Order 12 + 0.05 (2019)", {"last_order_xfrac_offset": 0.05})],
+     "The 2019 IDL set order 11's position from order 12 instead of tracing it (PUNCHLIST 22)"),
+    ("Heliocentric correction", [("Correct", {"helio_mode": "correct"}), ("IDL (2019)", {"helio_mode": "idl"})],
+     "IDL's correction is off by up to 0.12 km/s (PUNCHLIST 27)"),
+    ("Detector gain", [("1.2 (header)", {"fix_gain": False}), ("1.34", {"fix_gain": True})],
+     "Gain in e-/DN (PUNCHLIST 1, open question)"),
+]
+
+
+def advanced_index(prefs: PipelinePrefs, choices) -> int:
+    """Index of the choice matching ``prefs`` (first choice if none matches)."""
+    for i, (_, values) in enumerate(choices):
+        if all(getattr(prefs, k) == v for k, v in values.items()):
+            return i
+    return 0
+
+
 ARC_LOGGERS = ("firehose_pyro.echelle.wavecal", "firehose_pyro.echelle.arcfit")
 FIND_LOGGERS = ("firehose_pyro.echelle.findobj",)
 _VERB_LEVEL = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}
@@ -113,9 +153,12 @@ class PrefsDialog(QDialog):
 
     changed = pyqtSignal()
 
-    def __init__(self, prefs: GuiPrefs, parent=None):
+    def __init__(self, prefs: GuiPrefs, parent=None, owner=None):
+        """``owner``: object whose ``base_prefs`` (:class:`PipelinePrefs`) the Advanced section and
+        the gsky checkbox edit (the main window); None hides them."""
         super().__init__(parent)
         self.prefs = prefs
+        self.owner = owner
         self.setWindowTitle("Extraction Preferences")
         self.setObjectName("prefsbase")
         top = QVBoxLayout(self)
@@ -136,12 +179,33 @@ class PrefsDialog(QDialog):
         self.extchk = self._row(lay, "User interaction:   ", EXTCHK_OPTIONS, "extverb")   # not in IDL (chkext)
         self.extchk.setToolTip("Show the sky-subtracted and residual images in ds9 after each science extraction "
                                "(fire_echextobj CHK; no widget in IDL)")
+        self.gsky = None
+        self.advanced: dict[str, QComboBox] = {}
+        if owner is not None:
+            self.gsky = QCheckBox("Save global sky model (Final/gsky####.fits.gz)")
+            self.gsky.setToolTip("Also write the global sky model of each frame (not an IDL product; ~13 MB/frame)")
+            self.gsky.setChecked(bool(owner.base_prefs.save_global_sky))
+            self.gsky.toggled.connect(lambda on: self._set_base(save_global_sky=bool(on)))
+            lay.addWidget(self.gsky, lay.rowCount(), 0, 1, 3)
         lay = _framed(top, "Overwrite existing extractions (slow)?")
         self.clobber = QCheckBox("Clobber")
         self.clobber.setToolTip("Delete files.")
         self.clobber.setChecked(bool(prefs.clobber))
         self.clobber.toggled.connect(self._set_clobber)
         lay.addWidget(self.clobber, 1, 0)
+
+        if owner is not None:
+            lay = _framed(top, "Advanced (not in IDL FIREHOSE)")
+            for label, choices, tip in ADVANCED:
+                r = lay.rowCount()
+                lay.addWidget(QLabel(label), r, 0)
+                combo = QComboBox()
+                combo.addItems([c[0] for c in choices])
+                combo.setCurrentIndex(advanced_index(owner.base_prefs, choices))
+                combo.setToolTip(tip)
+                combo.currentIndexChanged.connect(lambda i, ch=choices: self._set_base(**ch[i][1]))
+                lay.addWidget(combo, r, 1)
+                self.advanced[label] = combo
 
         self.exit_btn = QPushButton("Exit Prefs")
         self.exit_btn.setAutoDefault(False)
@@ -169,6 +233,14 @@ class PrefsDialog(QDialog):
         setattr(self.prefs, attr, int(index))
         if attr in ("arcverb", "findverb"):
             self.prefs.apply_verbosity()
+        self.changed.emit()
+
+    def _set_base(self, **kw) -> None:
+        """Advanced section / gsky: replace fields of the owner's ``base_prefs``."""
+        self.owner.base_prefs = self.owner.base_prefs.replace(**kw)
+        hook = getattr(self.owner, "telluric_interactive_hook", None)
+        if "fix_idl_bugs" in kw and hook is not None and hasattr(hook, "fix_idl_bugs"):
+            hook.fix_idl_bugs = bool(kw["fix_idl_bugs"])
         self.changed.emit()
 
     def _set_clobber(self, on: bool) -> None:

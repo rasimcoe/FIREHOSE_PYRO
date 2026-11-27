@@ -150,6 +150,10 @@ class PipelinePrefs:
       unmatched exposure to the nearest SKY frame in time.
     * ``save_global_sky``: also write the global sky model as ``Final/gsky####.fits.gz``
       (not an IDL product; ``Final`` ext 2 holds the local sky for optimal extractions).
+    * ``honor_use``: skip records with ``USE = 0`` (True; IDL ignored the flag; PUNCHLIST 37).
+    * ``row_cuts``: hard-wired row cuts of orders 29–31 in the non-FSR order masks: ``'auto'``
+      (default, derived from the traces, robust to detector shifts) or ``'idl'`` (rows 49/317/660;
+      PUNCHLIST 13b). On 2019 data the two differ by 1–2 rows.
     * ``min_time_for_oh``: warn for OH solutions on shorter exposures (307 s).
     * ``raise_errors``: re-raise unexpected exceptions instead of skipping the exposure.
     """
@@ -173,12 +177,14 @@ class PipelinePrefs:
     apply_illumflat_telluric: bool = True
     auto_match_skies: bool = False
     save_global_sky: bool = False
+    honor_use: bool = True
+    row_cuts: str = "auto"
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
 
     IDL2019 = dict(fix_idl_bugs=False, oh_from_struct=True, archive_shift="auto", tweak_level=0.8,
                    last_order_xfrac_offset=0.05, helio_mode="idl", fix_gain=False, apply_illumflat=False,
-                   apply_illumflat_telluric=True)
+                   apply_illumflat_telluric=True, honor_use=False, row_cuts="idl")
 
     @classmethod
     def idl2019(cls, **overrides) -> PipelinePrefs:
@@ -313,11 +319,13 @@ def _frame_set(frames: Sequence[str | int]) -> set[int]:
 
 
 def select_frames(fs: FireStruct, targets: Sequence[str] | None = None,
-                  frames: Sequence[str | int] | None = None) -> list[tuple[str, list[int]]]:
+                  frames: Sequence[str | int] | None = None, honor_use: bool = True) -> list[tuple[str, list[int]]]:
     """``[(target, [record indices])]`` in the order ``fire_pipe`` reduces them.
 
     IDL: for each target, ``where(strtrim(fire.object) EQ strtrim(target) AND
-    strupcase(strtrim(fire.exptype)) EQ 'SCIENCE')`` (the ``USE`` flag is not consulted).
+    strupcase(strtrim(fire.exptype)) EQ 'SCIENCE')``. IDL ignores the ``USE`` flag; by default
+    (owner decision 2026-11-27, PUNCHLIST 37) records with ``USE = 0`` are skipped unless
+    named explicitly in ``frames`` (``honor_use=False`` = IDL).
     ``targets=None``: all science objects (the GUI's "Reducing ALL objects"). ``frames``
     restricts to these frame numbers (ranges ``'3023-3055'`` allowed); with ``frames`` and no
     ``targets`` the targets are those of the selected frames.
@@ -336,7 +344,8 @@ def select_frames(fs: FireStruct, targets: Sequence[str] | None = None,
     for t in targets:
         idx = [i for i, r in enumerate(fs)
                if r.object.strip() == t.strip() and r.exptype.strip().upper() == "SCIENCE"
-               and (want is None or _safe_num(r.fitsfile) in want)]
+               and (want is None or _safe_num(r.fitsfile) in want)
+               and (not honor_use or want is not None or int(r.use) != 0)]   # named frames override USE
         out.append((t, idx))
     return out
 
@@ -497,8 +506,13 @@ class FirePipe:
     # ------------------------------------------------------------ run
     def run(self, targets: Sequence[str] | None = None, frames: Sequence[str | int] | None = None) -> PipelineResult:
         """Reduce the science frames of ``targets`` (default all) and their tellurics."""
+        from firehose_pyro.echelle.ordermask import use_row_cuts
+        with use_row_cuts(self.prefs.row_cuts):
+            return self._run(targets, frames)
+
+    def _run(self, targets, frames) -> PipelineResult:
         result = PipelineResult()
-        selection = select_frames(self.fs, targets, frames)
+        selection = select_frames(self.fs, targets, frames, honor_use=self.prefs.honor_use)
         names = [t for t, _ in selection]
         if self.prefs.sep_sky_exp:
             self.status("fire_pipe: Matching science exposures with sky exposures...")
@@ -933,6 +947,7 @@ def ensure_calibrations(pipe: FirePipe, indices: Sequence[int], tilt_arc: str | 
                                 illumflats=need.illumflats, steps=("trace", "tilts", "flats"),
                                 archive_shift=pipe.prefs.archive_shift, tweak_level=pipe.prefs.tweak_level,
                                 oh_from_struct=pipe.prefs.oh_from_struct, orderfile=need.orderfile,
+                                row_cuts=pipe.prefs.row_cuts,
                                 fix_idl_bugs=pipe.prefs.fix_idl_bugs)
         for made, want in ((res.pixflatfile, need.pixflatfile), (res.illumflatfile, need.illumflatfile)):
             if made is not None and want is not None and Path(made).resolve() != Path(want).resolve():
