@@ -86,6 +86,59 @@ also controls the telluric step (stdcombine mask 47, Auto-fit windows 48, SKY no
 sigma, 40). `Tel_*_tellspec.fits` files record the `SHIFTnn` convention in `SHIFTLAB`; files without it
 (IDL) are read with the IDL (index) convention.
 
+## Parallel reduction (Ray)
+
+Science frames can be reduced in parallel, one [Ray](https://www.ray.io/) task per science frame
+(the frame, then its tellurics). Ray is an optional extra:
+
+```sh
+pip install 'firehose-pyro[ray]'          # ray[default] >= 2.44
+firehose-run firestrct.fits --raw RAW --redux REDUX --frames 2046-2048 --parallel --workers 3
+```
+
+- `--parallel` starts a local Ray on this computer with `--workers N` CPUs (default
+  `min(6, number of CPUs)`) and keeps `N` frames in flight. `--ray-address auto` joins a Ray cluster
+  that is already running instead (Slurm: `docs/SLURM.md`). In TOML: `parallel = true`,
+  `nworkers = 3`, `ray_address = "auto"`. In the GUI: Preferences ▸ Parallel processing.
+- Without Ray installed, or with interactive checks switched on (slit-tilt or extraction
+  inspection, interactive object finding), the run says so and runs serially. `--idl2019` does not
+  switch parallel on. The serial loop is unchanged and remains the default.
+- **Calibrations first.** The flats must exist (or use `--calibrate`, which runs before the
+  fan-out). Wavelength solutions that several reductions would write — a ThAr `ArcImg` shared by
+  several science frames, a telluric arc shared by several telluric frames — are built once, on the
+  coordinator, before any task starts; each science frame's own OH solution is made in its task.
+- **Tellurics** shared by several science frames are extracted once: the first task that needs a
+  telluric claims it, the others skip it ("already visited"), as in a serial run. If the science
+  frame is skipped or fails, its tellurics are not reduced by its task (IDL rule); another frame
+  that lists them reduces them.
+- **FireStruct.** Tasks work on copies of their records and return the fields they set (product
+  names); only the coordinator updates the FireStruct (`--save-struct` writes it at the end).
+- **Messages.** Each task's status lines appear in the log as `[NNNN] ...`; the detailed per-step
+  INFO log of the workers is not collected (warnings and tracebacks go to the terminal).
+- **Cancel** (GUI: Cancel button): tasks stop at the next step or extracted order (nothing
+  half-written), tasks not started are cancelled, and a task that has not stopped after 2 minutes
+  is killed. Only frames whose science reduction finished are recorded in the FireStruct; the log
+  lists the frames that finished.
+- Live extraction plots are not shown in parallel runs.
+
+The products are the same as a serial run's. Checked on J0910-0414 (2046, 2047, with their
+tellurics 2050/2051; default preferences + clobber): serial and Ray (2 workers) `Object/`,
+`Final/` and `Arcs/` products identical, data and headers, and the same FireStruct. One
+documented difference: with `--clobber`, a ThAr solution shared by several science frames is built
+once, tweaked (`fire_thar_tweak`) with the first frame's OH lines; the serial loop rebuilds it for
+every frame (the file keeps the last frame's tweak). Without `--clobber` both behave the same.
+
+The same holds for 2046–2048 with 3 workers. Timing on the owner's laptop (18 cores), J0910-0414
+2046–2048 with their two tellurics (5 extractions), default preferences + clobber (2026-11-27):
+
+| run | wall time |
+|---|---|
+| serial | 588 s |
+| Ray, 3 workers | 231 s (2.5×; includes ~6 s Ray start-up and the shared telluric arc built first) |
+
+The run cannot be faster than its longest task (here a science frame plus one telluric, ~3.7 min);
+with more frames than workers the speed-up approaches the number of workers.
+
 ## Output
 
 ```
