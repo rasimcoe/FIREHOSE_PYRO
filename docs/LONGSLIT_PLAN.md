@@ -262,6 +262,24 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   "Optimal Weighting" style is ported (the two boxcar styles use `x_extobjbox`). The profile FWHM
   after the local-sky iterations (7–9 px) agrees with a direct Gaussian fit to the sky-subtracted
   object (7.5–8.5 px); `long_objfind`'s first estimate (4.5–5 px) is low, and the extraction refines it.
+* **Telluric + combine done (2026-11-28):** `longslit/telluric.py` ports `Spextool/pro/fire_xtellcor_ld.pro`
+  (A. Burgasser's 2011 FIRE-LD xtellcor: Gaussian kernel of a user FWHM, default 0.012 µm, optional
+  `v sin i` via `add_rotation`, no H I deconvolution; then the shared `xscalelines`/`telluric`/shift/write
+  code); `longslit/combine.py` ports `fire_coadd_ld` with xidl `long_combspec`'s resampling branch
+  (added to the shared `fire_long_combspec`; the echelle path is unchanged, golden combine passes).
+  Bug fixed by default: **(i) IDL never divided by the exposure time**, so prism spectra corrected with
+  a short standard came out `EXPTIME_sci/EXPTIME_std` (126.8× here) too bright. Port additions: B/V of
+  the standard from the packaged catalog (HD16636: B 10.18, V 10.13). Deviations: median scaling and no
+  cross-correlation shift in the combine (IDL: polynomial ratio + shift). Test night: standards
+  0023/0024/0026 (arc 0027) and the six science frames combined; corrected 2026nur S/N ≈ 57 / 44 / 27 / 18
+  at 0.95–1.1 / 1.15–1.3 / 1.5–1.75 / 2.05–2.3 µm.
+* **Open: profile fit collapses on standard 0024** (bright, B position): the first B-spline model of the
+  normalised profile in `fire_gprofile`/`long_gprofile` comes out ~0, the FWHM collapses to 0.3 px
+  and the optimal flux to 11% of the boxcar, although the global sky, trace, 1-D flux and masks are
+  fine (the real FWHM is ~8 px, as for 0023/0026). Not caused by the solver speedup (same with the old
+  loops), nor by cosmic-ray masking, nor specific to the LowRedux variant. The combine down-weights it
+  (scale factor 4.2), but the standard should be rerun once fixed. To investigate next; a guard (fall
+  back to a Gaussian profile when the fitted FWHM is far below the object-finding FWHM) is a candidate.
 * **Speed (shared with echelle):** the B-spline least squares (`bspline_workit`) built its band matrix
   with `bw(bw+1)/2` weighted histograms over all pixels and solved it with a Python Cholesky loop;
   now one small matrix product per breakpoint interval and LAPACK `pbtrf`/`pbtrs` (same sums, different
