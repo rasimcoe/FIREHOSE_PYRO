@@ -222,10 +222,19 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   auto-ID from a typed dispersion) and the template "shift/stretch" match controls. It will be
   reached from "Solve Arc" when the LD window is built (Preferences ▸ Arc interaction ▸ "User
   Reidentify", which IDL never wired).
-* **Finding: the IDL flat blend puts the "blue" flat at the red end.** `fire_superflat_ld` weights the
-  blue flat to rows above `splitrow` (1150 ≈ 12,400 Å), but rows above 1150 are the red half. So either
-  users enter the flats the other way round, or the blend is reversed. To settle with the owner before
-  stage 3 (with `splitrow` 1150 the 2.1 V/1.7 V choice decides which lamp covers J vs H+K).
+* **Correction (2026-11-28): the IDL flat blend is the right way round.** Reading the code suggested
+  the "blue" flat went above `splitrow`; evaluating it shows IDL's circular FFT convolution flips the
+  step: blue weight 1 below row ~850, 0.5 at `splitrow` (1150 ≈ 12,400 Å), 0 from row 1450. Owner
+  decision: the blue flat is whichever set is brighter at the low rows (swapped with a warning if
+  entered the other way round); on the test night that is 2.1 V.
+* **Stage 3 (pixel flat) done:** `longslit/flat.py` (`fire_superflat_ld`, `fire_superflat_work`,
+  `long_flatfield_specillum`). Test night (blue 0001–0007 at 2.1 V, red 0008–0014 at 1.7 V): pixel
+  flat median 1.000 in the slit, robust scatter 1.2% (3.6% in rows 0–300 where the lamps are faint,
+  0.8% in rows 900–1800); reproducing IDL gives 2.5% (9% in rows 0–300). Two IDL bugs fixed by
+  default: (a) only the first flat of each lamp was used (the combine tested an undefined variable);
+  (g) `long_flatfield_specillum` multiplied the spectral model in input order by arrays in
+  wavelength-sorted order. No illumination correction is applied on this night (slit profile flat
+  to < 3%). Runtime ≈ 5 min (sigma-clipped combine of 14 frames).
 * The default line list of `fire_wstruct_ld` (`NeNeAr_fire.lst`) is not in the legacy repo; the
   GUI always passes `NeAr_fire2.lst`, and in any case `fire_reidentify` replaces the list with the
   archived lines (`restore`).

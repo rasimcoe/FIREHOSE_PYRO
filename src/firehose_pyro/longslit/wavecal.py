@@ -456,6 +456,19 @@ def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str |
     return sol
 
 
+def read_arcimg(path: str | os.PathLike) -> tuple[np.ndarray, TiltSet, float]:
+    """Read ``Arcs/ArcImg_####.fits``: ``(waveimg, tset2d, fwhm_median)``."""
+    with fits.open(path, memmap=False) as h:
+        waveimg = np.asarray(h[0].data, dtype=np.float64)
+        p = h["PIXSET"].data
+        coeff2d = np.array([np.asarray(c, dtype=F32).reshape(5, 5) for c in p["COEFF2D"]])
+        ny, nx = waveimg.shape
+        t = TiltSet(coeff2d=coeff2d, xmin=float(p["XMIN"][0]), xmax=float(p["XMAX"][0]), ymin=float(p["YMIN"][0]),
+                    ymax=float(p["YMAX"][0]), dims=(nx, ny), nlines=np.asarray(p["NLINES"]))
+        fw = float(h["FWHMSET"].data["MEDIAN"][0])
+    return waveimg, t, fw
+
+
 def write_arcimg(path: str | os.PathLike, sol: ArcSolution, header: fits.Header | None = None) -> None:
     hdr = fits.Header() if header is None else header.copy()
     for k in ("SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "EXTEND", "BZERO", "BSCALE"):
