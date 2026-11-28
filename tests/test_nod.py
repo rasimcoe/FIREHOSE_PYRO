@@ -133,7 +133,8 @@ def test_select_partner_first_valid_and_fallback():
     assert NOD.select_partner(["fire_0031.fits"], broken, a, ivar, om, x, XA) is None
 
 
-def test_nod_substitute_only_nod_orders():
+def test_nod_inputs_bookkeeping():
+    """Extractor gets D = A - B and the residual R as its sky; the variance and the reported sky are separate."""
     tset = _slits()
     om = _omask(tset)
     a, ia = _frame(tset, XA, 1)
@@ -141,33 +142,62 @@ def test_nod_substitute_only_nod_orders():
     ib = ib * 0.5
     ib[3, O11 + 10] = 0.0                                         # a bad partner pixel (order 11)
     sky = np.where(om > 0, SKY - 1.0, 0.0).astype(np.float32)
+    res = np.where(om == 11, 30.0, 0.0).astype(np.float32)
     neg = np.zeros(a.shape, bool)
     neg[:, O11 + 40:O11 + 44] = True
-    s2, i2, k2 = NOD.nod_substitute(a, ia, sky, b, ib, om, (11,), RN, neg_mask=neg)
+    s2, i2, k2, nx = NOD.nod_inputs(a, ia, sky, b, ib, om, (11,), RN, neg_mask=neg, residual=res)
     sel = om == 11
-    assert np.array_equal(s2[~sel], a[~sel]) and np.array_equal(i2[~sel], ia[~sel]) and np.array_equal(k2[~sel],
-                                                                                                         sky[~sel])
-    np.testing.assert_allclose((s2 - k2)[sel], (a - b)[sel], atol=2e-3)       # img - sky = D
-    np.testing.assert_allclose(k2[sel], 2 * sky[sel] + RN ** 2, rtol=1e-6)      # both frames' sky + extra RN
+    for out, inp in ((s2, a), (i2, ia), (k2, sky)):                # other orders bit-identical
+        assert np.array_equal(out[~sel], inp[~sel])
+    np.testing.assert_allclose(s2[sel], (a - b)[sel], atol=2e-3)                # data = D
+    np.testing.assert_allclose(k2[sel], 30.0)                                    # extractor's sky = R
+    np.testing.assert_allclose(nx.report_sky[sel], sky[sel])                     # stored sky = sky_A
+    # variance: sky_A + sky_B (= sky_A - R) + the partner's read noise
+    np.testing.assert_allclose(nx.var_sky[sel], 2 * sky[sel] - 30.0 + RN ** 2, rtol=1e-6)
+    assert np.all(nx.var_sky[~sel] == 0) and nx.orders == (11,)
     ok = sel & ~neg & (ib > 0)
     np.testing.assert_allclose(i2[ok], 1 / (1 / ia[ok] + 1 / ib[ok]), rtol=1e-6)
     assert i2[3, O11 + 10] == 0 and np.all(i2[sel & neg] == 0)
+    _, _, k3, _ = NOD.nod_inputs(a, ia, sky, b, ib, om, (11,), RN)
+    assert np.all(k3[sel] == 0)                                                  # no residual model -> 0
 
 
-def test_difference_background_removes_sky_change():
-    """A uniform sky change between the exposures (here +40) is fitted away from both traces."""
+def _traces_mask(tset, o, scale=1.0):
+    left, right = (t.eval() for t in tset)
+    neg = NOD.negative_trace_mask(o, left, right, (11,), XB - XA, NX, fwhm_frac=0.1, scale=scale)
+    pos = NOD.negative_trace_mask(o, left, right, (11,), XB - XA, NX, fwhm_frac=0.1, shift=0.0, scale=scale)
+    return neg, pos
+
+
+def test_residual_sky_model_fits_sky_change_not_object():
+    """A sky change between the exposures varying along the order (and across the slit) is fitted away
+    from both traces; the object's own flux does not leak into the model."""
     tset = _slits()
     om = _omask(tset)
-    a, ia = _frame(tset, XA, 1)
-    b, ib = _frame(tset, XB, 2)
-    a = a + np.float32(40.0) * (om > 0)
+    x = _xfrac(tset)
+    a, ia = _frame(tset, XA, 1, amp=2000.0)                      # bright object: would bias an unmasked fit
+    b, ib = _frame(tset, XB, 2, amp=2000.0)
+    rows = np.arange(NY, dtype=np.float64)[:, None]
+    change = (40.0 + 20.0 * np.sin(rows / 9.0)) * np.ones_like(x)
+    d = (a - b + change * (om > 0)).astype(np.float32)
     piximg = np.broadcast_to(np.arange(NY, dtype=np.float32)[:, None], a.shape).copy()
-    bg = NOD.difference_background(a - b, ia * 0.5, piximg, tset, om, (11,), XA, XB, 0.12)
+    neg, pos = _traces_mask(tset, _objstr(tset))
+    assert pos[10, O11 + 20] and neg[10, O11 + 41] and not pos[10, O11 + 55]
+    r = NOD.residual_sky_model(d, ia * 0.5, piximg, x, om, (11,), neg | pos, bsp=4.0)
     sel = om == 11
-    assert np.all(bg[~sel] == 0)
-    assert abs(np.median(bg[sel]) - 40.0) < 3.0
-    s2, _, k2 = NOD.nod_substitute(a, ia, np.full_like(a, SKY), b, ib, om, (11,), RN, background=bg)
-    np.testing.assert_allclose((s2 - k2)[sel], (a - b - bg)[sel], atol=2e-3)
+    assert np.all(r[~sel] == 0)
+    np.testing.assert_allclose(r[sel], change[sel], atol=2.5)
+    # a slit gradient is followed with spatial_npoly=2
+    grad = (om > 0) * (60.0 * (x - 0.5))
+    r2 = NOD.residual_sky_model(d + grad.astype(np.float32), ia * 0.5, piximg, x, om, (11,), neg | pos, bsp=4.0,
+                                spatial_npoly=2)
+    np.testing.assert_allclose(r2[sel], (change + grad)[sel], atol=4.0)
+    # without the object's own trace in the mask the bright object biases the model upwards
+    r3 = NOD.residual_sky_model(d, ia * 0.5, piximg, x, om, (11,), neg, bsp=4.0, sigrej=50.0)
+    assert np.median(r3[sel] - change[sel]) > 5.0
+    # no background pixels -> zero model
+    r4 = NOD.residual_sky_model(d, ia * 0.5, piximg, x, om, (11,), np.ones_like(neg), bsp=4.0)
+    assert np.all(r4 == 0)
 
 
 def test_negative_trace_mask():
@@ -213,16 +243,20 @@ def nodpipe(monkeypatch):
 def test_pipeline_nod_subtract_picks_partner_and_records_it(nodpipe):
     n = nodpipe
     o = _objstr(n.tset)
-    s2, i2, k2, h2 = n.pipe._nod_subtract(n.fs[1], "0030", n.a, n.ia, n.sky, n.hdr, o, n.tset, "PF", "IL", n.pix)
+    s2, i2, k2, h2, nx = n.pipe._nod_subtract(n.fs[1], "0030", n.a, n.ia, n.sky, n.hdr, o, n.tset, "PF", "IL",
+                                              n.pix)
     assert [p[0] for p in n.procs] == ["/raw/fire_0031.fits", "/raw/fire_0029.fits"]   # same flats as science
     assert all(p[1:] == ("PF", "IL") for p in n.procs)
     assert h2["NODPART"] == "fire_0029.fits" and h2["NODORDS"] == "11" and abs(h2["NODXNEG"] - XB) < 0.03
     assert any("Nod subtraction" in str(c) for c in h2["HISTORY"])
     assert "NODPART" not in n.hdr                                              # input header untouched
     sel = _omask(n.tset) == 11
-    assert np.array_equal(s2[~sel], n.a[~sel])
+    assert np.array_equal(s2[~sel], n.a[~sel]) and np.array_equal(k2[~sel], n.sky[~sel])
     b = n.frames["fire_0029.fits"][0]
-    np.testing.assert_allclose((s2 - k2)[sel], (n.a - b)[sel], atol=3.0)      # minus the (~0) sky change
+    np.testing.assert_allclose(s2[sel], (n.a - b)[sel], atol=2e-3)            # data = A - B
+    assert abs(np.median(k2[sel])) < 1.0 and np.all(np.abs(k2[sel]) < 10.0)   # residual sky (no change: ~0)
+    np.testing.assert_allclose(nx.report_sky[sel], n.sky[sel])                 # A's sky reported
+    assert nx.orders == (11,)
     c = int(round(O11 + 0.5 + XB * (W - 1)))
     assert np.all(i2[10, c - 3:c + 4] == 0) and i2[10, O11 + 22] > 0          # partner's trace masked, not A's
 
@@ -232,8 +266,9 @@ def test_pipeline_nod_fallback_without_partner(nodpipe):
     del n.frames["fire_0029.fits"]
     n.pipe.nod_candidates_given["fire_0030.fits"] = ["fire_0031.fits"]          # as a parallel task gets them
     o = _objstr(n.tset)
-    s2, i2, k2, h2 = n.pipe._nod_subtract(n.fs[1], "0030", n.a, n.ia, n.sky, n.hdr, o, n.tset, "PF", "IL", n.pix)
-    assert s2 is n.a and i2 is n.ia and k2 is n.sky
+    s2, i2, k2, h2, nx = n.pipe._nod_subtract(n.fs[1], "0030", n.a, n.ia, n.sky, n.hdr, o, n.tset, "PF", "IL",
+                                              n.pix)
+    assert s2 is n.a and i2 is n.ia and k2 is n.sky and nx is None
     assert h2["NODPART"] == "NONE" and "sky model" in str(h2["HISTORY"])
 
 
@@ -263,3 +298,84 @@ def test_prefs_and_cli(tmp_path, monkeypatch):
         cli.main(base + extra)
         assert seen[-1].nod_orders == want
     assert cli.main(base + ["--nod-orders", "5"]) == 2
+    for extra, want in ((["--profile-from", "none"], {}), (["--profile-from", "11:12", "13:12"], {11: 12, 13: 12}),
+                        (["--idl2019"], {}), ([], {11: 12})):
+        cli.main(base + extra)
+        assert seen[-1].profile_from_order == want
+    assert cli.main(base + ["--profile-from", "11"]) == 2
+
+
+def test_profile_prefs():
+    assert P.PipelinePrefs().profile_from_order == {11: 12}
+    assert P.PipelinePrefs.idl2019().profile_from_order == {}
+    assert P.PipelinePrefs(profile_from_order={"11": "12"}).profile_from_order == {11: 12}     # TOML table
+    assert P.PipelinePrefs(profile_from_order="none").profile_from_order == {}
+    assert P.PipelinePrefs().nod_resid_npoly == 1
+    for bad in ("11:11", "11:40", "x"):
+        with pytest.raises(ValueError):
+            P.parse_profile_from(bad)
+    with pytest.raises(ValueError):
+        P.PipelinePrefs(nod_resid_npoly=0)
+    a, b = P.PipelinePrefs(), P.PipelinePrefs()
+    a.profile_from_order[13] = 12
+    assert b.profile_from_order == {11: 12}                    # no shared mutable default
+
+
+# ---------------------------------------------------------------- extraction: variance, sky, borrowed profile
+def test_x_extobjopt_var_sky_separates_variance_and_reported_sky():
+    from firehose_pyro.echelle import extract as X
+    rng = np.random.default_rng(3)
+    nspec, nspat = 200, 30
+    cols = np.arange(nspat)
+    prof = np.exp(-0.5 * ((cols[None, :] - 15.0) / 2.0) ** 2) * np.ones((nspec, 1))
+    prof = (prof / prof.sum(axis=1, keepdims=True)).astype(np.float32)
+    wv = np.tile((22000.0 + 1.0 * np.arange(nspec))[:, None], (1, nspat))
+    vsky = np.full((nspec, nspat), 2 * 3000.0 + RN ** 2, np.float32)     # both frames' sky
+    sky_a = np.full((nspec, nspat), 3000.0, np.float32)
+    data = (300.0 * prof + rng.normal(0, np.sqrt(vsky))).astype(np.float32)
+    var = (vsky + 300.0 * prof).astype(np.float32)
+    kw = dict(crval1=np.log10(22010.0), npix=300, readno=RN)
+    s = X.x_extobjopt(data, wv, var, sky_a, prof, var_sky=vsky, **kw)
+    ref_var = X.x_extobjopt(data, wv, var, vsky, prof, **kw)            # old trick: variance from 'sky'
+    ref_sky = X.x_extobjopt(data, wv, var, sky_a, prof, **kw)
+    g = s.fx != 0
+    np.testing.assert_array_equal(s.fx, ref_var.fx)
+    np.testing.assert_array_equal(s.var, ref_var.var)                   # variance of both frames
+    np.testing.assert_allclose(s.sky[g], ref_sky.sky[g], rtol=1e-5)    # SKY = sky_A, not 2x sky
+    assert np.median(s.var[g]) > 1.8 * np.median(ref_sky.var[g])
+    same = X.x_extobjopt(data, wv, var, sky_a, prof, **kw)              # default unchanged
+    np.testing.assert_array_equal(same.var, ref_sky.var)
+
+
+def test_borrowed_profile_recentred_and_rescaled():
+    from firehose_pyro.echelle import extract as X
+    ny, nx = 50, 200
+    cols = np.arange(nx, dtype=np.float64)
+    # source order: columns 20..79 (60 px), trace at 0.4 of the slit, Gaussian sigma = 0.05 slit = 3 px
+    sl, sr = np.full(ny, 20.0), np.full(ny, 80.0)
+    strc = sl + 0.4 * 60 + 0.01 * np.arange(ny)
+    smask = np.zeros((ny, nx), bool)
+    smask[:, 20:80] = True
+    sp = np.exp(-0.5 * ((cols[None, :] - strc[:, None]) / 3.0) ** 2) * smask
+    sp = sp / sp.sum(axis=1, keepdims=True)
+    # destination order: columns 100..179 (80 px wide), trace at 0.3 -> sigma 4 px there
+    dl, dr = np.full(ny, 100.0), np.full(ny, 180.0)
+    dtrc = dl + 0.3 * 80
+    dmask = np.zeros((ny, nx), bool)
+    dmask[:, 100:180] = True
+    p = X.borrowed_profile(sp, smask, strc, sl, sr, dmask, dtrc, dl, dr)
+    assert p.dtype == np.float32 and np.all(p[~dmask] == 0)
+    np.testing.assert_allclose(p.sum(axis=1), 1.0, rtol=1e-5)
+    want = np.exp(-0.5 * ((cols - dtrc[0]) / 4.0) ** 2) * dmask[0]
+    np.testing.assert_allclose(p[7], want / want.sum(), atol=2e-3)
+    peak = int(np.argmax(p[7]))
+    assert peak == int(round(dtrc[0]))
+    assert X.borrowed_profile(np.zeros_like(sp), smask, strc, sl, sr, dmask, dtrc, dl, dr) is None
+
+
+def test_extraction_sequence_moves_borrower_after_source():
+    from firehose_pyro.echelle import extract as X
+    srt = np.array([5, 20, 3, 19, 0])               # order index: 20 = order 11, 19 = order 12
+    assert X._extraction_sequence(srt, {11: 12}) == [5, 3, 19, 20, 0]
+    assert X._extraction_sequence(np.array([19, 20, 1]), {11: 12}) == [19, 20, 1]
+    assert X._extraction_sequence(srt, {}) == [5, 20, 3, 19, 0]

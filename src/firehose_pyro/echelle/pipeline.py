@@ -71,7 +71,12 @@ Deviations from the IDL source (all flagged for the owner):
   ``prefs.nod_orders`` (default order 11; ``()`` with :meth:`PipelinePrefs.idl2019`) the sky is
   removed by subtracting the verified opposite-nod frame of the same target, between object finding
   and extraction (:meth:`FirePipe._nod_subtract`, :mod:`firehose_pyro.echelle.nod`). The pairing
-  is recorded in the ``Final``/``Obj`` headers (``NODPART``, ``NODORDS``, ...).
+  is recorded in the ``Final``/``Obj`` headers (``NODPART``, ``NODORDS``, ...). The residual sky
+  of ``A - B`` is modelled and passed to ``fire_echextobj`` as its sky, with the variance of both
+  frames supplied explicitly (``fire_echextobj(nod=)``).
+* Profile borrowing (not in IDL; PUNCHLIST 59): ``prefs.profile_from_order`` (default ``{11: 12}``;
+  ``{}`` with :meth:`PipelinePrefs.idl2019`) builds order 11's object profile from order 12's fit
+  (``fire_echextobj(borrow_profile=)``), science frames only.
 """
 from __future__ import annotations
 
@@ -129,6 +134,32 @@ def parse_nod_orders(value) -> tuple[int, ...]:
     if bad:
         raise ValueError(f"nod_orders: not FIRE echelle orders (11-31): {bad}")
     return out
+
+
+def parse_profile_from(value) -> dict[int, int]:
+    """``PipelinePrefs.profile_from_order`` from a dict (keys may be strings, as in TOML), pairs,
+    ``"11:12"``/``"11:12,13:12"``, or None/``"none"``/``""`` (= ``{}``)."""
+    if value is None:
+        return {}
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("", "none", "off"):
+            return {}
+        pairs = []
+        for item in s.replace(",", " ").split():
+            if ":" not in item:
+                raise ValueError(f"profile_from_order: expected ORDER:SOURCE, not {item!r}")
+            a, b = item.split(":", 1)
+            pairs.append((a, b))
+    elif isinstance(value, dict):
+        pairs = list(value.items())
+    else:
+        pairs = list(value)
+    out = {int(a): int(b) for a, b in pairs}
+    bad = [o for kv in out.items() for o in kv if not 11 <= o <= 31]
+    if bad or any(a == b for a, b in out.items()):
+        raise ValueError(f"profile_from_order: not a map between different FIRE echelle orders (11-31): {out}")
+    return dict(sorted(out.items()))
 
 
 def default_nworkers() -> int:
@@ -194,6 +225,13 @@ class PipelinePrefs:
       the sky model (``(11,)``, default; ``()`` = sky model everywhere, IDL and 2019; owner decision
       2026-11-27, PUNCHLIST 59; :mod:`firehose_pyro.echelle.nod`). Accepts a list, an int, a
       string like ``"11,12"`` or ``"none"``.
+    * ``nod_resid_npoly``: Legendre order in slit position of the residual sky model of ``A - B`` in
+      the nod orders (1 = constant across the slit, default; :func:`firehose_pyro.echelle.nod.residual_sky_model`).
+    * ``profile_from_order``: ``{order: source order}``; the object profile of ``order`` is the
+      fitted profile of the source order, recentred on its trace and rescaled by the slit widths
+      (``{11: 12}``, default; ``{}`` = every order fits its own, IDL and 2019; PUNCHLIST 59:
+      ``fire_gprofile``'s order-11 profile is much broader than the data on faint objects).
+      Accepts a dict, ``"11:12"`` or ``"none"``.
     * ``min_time_for_oh``: warn for OH solutions on shorter exposures (307 s).
     * ``raise_errors``: re-raise unexpected exceptions instead of skipping the exposure.
 
@@ -229,6 +267,8 @@ class PipelinePrefs:
     localsky_mode: str = "joint"        # experimental 'skyfirst' (PUNCHLIST 59)
     sky_spatial_npoly: int = 0          # experimental: global sky with a slit-position term (PUNCHLIST 59)
     nod_orders: tuple[int, ...] = (11,)  # orders sky-subtracted with the nod partner (A-B; PUNCHLIST 59)
+    nod_resid_npoly: int = 1             # slit-position Legendre order of the A-B residual sky model
+    profile_from_order: dict[int, int] = field(default_factory=lambda: {11: 12})   # PUNCHLIST 59
     min_time_for_oh: float = MIN_TIME_FOR_OH
     raise_errors: bool = False
     parallel: bool = False
@@ -237,10 +277,15 @@ class PipelinePrefs:
 
     IDL2019 = dict(fix_idl_bugs=False, oh_from_struct=True, archive_shift="auto", tweak_level=0.8,
                    last_order_xfrac_offset=0.05, helio_mode="idl", fix_gain=False, apply_illumflat=False,
-                   apply_illumflat_telluric=True, honor_use=False, row_cuts="idl", nod_orders=())
+                   apply_illumflat_telluric=True, honor_use=False, row_cuts="idl", nod_orders=(),
+                   profile_from_order={})
 
     def __post_init__(self):
         self.nod_orders = parse_nod_orders(self.nod_orders)
+        self.profile_from_order = parse_profile_from(self.profile_from_order)
+        if int(self.nod_resid_npoly) < 1:
+            raise ValueError("nod_resid_npoly must be at least 1")
+        self.nod_resid_npoly = int(self.nod_resid_npoly)
 
     @classmethod
     def idl2019(cls, **overrides) -> PipelinePrefs:
@@ -604,9 +649,10 @@ class FirePipe:
     def _nod_subtract(self, rec: FireRecord, frame: str, sciimg, sciivar, skyimage, scihdr, objstr, tset,
                       pixflat, illum, piximg):
         """A-B in ``prefs.nod_orders`` (:mod:`firehose_pyro.echelle.nod`): find the partner, swap
-        the nod-order pixels of the images, record the pairing in a copy of the header. Returns
-        ``(sciimg, sciivar, skyimage, scihdr)``; unchanged images (and ``NODPART = 'NONE'``) if no
-        partner is found."""
+        the nod-order pixels of the images (``A - B``, its residual sky model, combined ivar), record
+        the pairing in a copy of the header. Returns ``(sciimg, sciivar, skyimage, scihdr, nod)``
+        with ``nod`` the :class:`~firehose_pyro.echelle.nod.NodExtraction` for ``fire_echextobj``;
+        unchanged images, ``nod = None`` (and ``NODPART = 'NONE'``) if no partner is found."""
         from firehose_pyro.echelle.ordermask import ordermask, slits2x
         p = self.prefs
         orders = tuple(p.nod_orders)
@@ -629,21 +675,27 @@ class FirePipe:
         if partner is None:
             self.siren(f"[{frame}] order {ords}: no valid nod partner among {len(cands)} candidate(s) "
                        f"({', '.join(fitnum(c) for c in cands) or 'none'}); using the sky model", logging.WARNING)
-            return sciimg, sciivar, skyimage, hdr
+            return sciimg, sciivar, skyimage, hdr, None
         ab = "A" if partner.check.x_neg < 0.5 else "B"
         self.status(f"[{frame}] order {ords}: nod partner {os.path.splitext(os.path.basename(partner.name))[0]} "
                     f"({ab} at {partner.check.x_neg:.2f}; object at {x_obj:.2f}, {partner.check.signif:.1f} sigma)")
         dx = partner.check.x_neg - x_obj
         fw = partner.check.fwhm
-        neg = NOD.negative_trace_mask(objstr, left.eval(), right.eval(), orders, dx, sciimg.shape[1], fwhm_frac=fw)
+        sl, sr = left.eval(), right.eval()
+        nx = sciimg.shape[1]
+        neg = NOD.negative_trace_mask(objstr, sl, sr, orders, dx, nx, fwhm_frac=fw)
+        # residual sky of A - B, fitted away from both traces (the object's own trace in each nod order)
+        traces = neg | NOD.negative_trace_mask(objstr, sl, sr, orders, dx, nx, fwhm_frac=fw, shift=0.0)
         good = (sciivar > 0) & (partner.ivar > 0)
         with np.errstate(divide="ignore", invalid="ignore"):
             civar = np.where(good, 1.0 / (1.0 / sciivar + 1.0 / partner.ivar), 0.0)
-        bg = NOD.difference_background(sciimg - partner.flux, civar.astype(np.float32), piximg, tset, omask, orders,
-                                       x_obj, partner.check.x_neg, fw)
-        sci2, ivar2, sky2 = NOD.nod_substitute(sciimg, sciivar, skyimage, partner.flux, partner.ivar, omask, orders,
-                                               X.readnoise_from_header(scihdr), neg_mask=neg, background=bg)
-        return sci2, ivar2, sky2, hdr
+        _, edg = slits2x(tset, tol_edg=3)
+        resid = NOD.residual_sky_model(sciimg - partner.flux, civar.astype(np.float32), piximg, ximg, omask, orders,
+                                       traces, edgmask=edg, spatial_npoly=p.nod_resid_npoly)
+        sci2, ivar2, sky2, nodx = NOD.nod_inputs(sciimg, sciivar, skyimage, partner.flux, partner.ivar, omask,
+                                                 orders, X.readnoise_from_header(scihdr), neg_mask=neg,
+                                                 residual=resid)
+        return sci2, ivar2, sky2, hdr, nodx
 
     def _archive_shift_findobj(self):
         a = self.prefs.archive_shift
@@ -833,10 +885,12 @@ class FirePipe:
         self.status("    ...done finding object")
 
         # ---- nod-partner subtraction in prefs.nod_orders (not in IDL; PUNCHLIST 59)
+        nodx = None
         if p.nod_orders:
             self._progress("nod subtraction", 0.32)
-            sciimg, sciivar, skyimage, scihdr = self._nod_subtract(rec, frame, sciimg, sciivar, skyimage, scihdr,
-                                                                   found.objstr, tset, pixflat, illum, piximg)
+            sciimg, sciivar, skyimage, scihdr, nodx = self._nod_subtract(rec, frame, sciimg, sciivar, skyimage,
+                                                                         scihdr, found.objstr, tset, pixflat, illum,
+                                                                         piximg)
 
         # ---- extraction
         self._progress("extraction", 0.35)
@@ -846,8 +900,11 @@ class FirePipe:
         oprog = self._order_progress(0.35, 1.0)
         if oprog is not None:
             kw["order_progress"] = oprog
-        if p.nod_orders and str(scihdr.get("NODPART", "NONE")).strip() != "NONE":
-            kw["localsky_npoly"] = {o: 1 for o in p.nod_orders}     # constant residual sky (nod.py)
+        if nodx is not None:
+            kw["localsky_npoly"] = {o: 1 for o in nodx.orders}       # constant residual sky (nod.py)
+            kw["nod"] = nodx
+        if p.profile_from_order:
+            kw["borrow_profile"] = dict(p.profile_from_order)          # e.g. order 11 <- order 12 (PUNCHLIST 59)
         chk_ext = bool(p.chkext) and self.cb.extract_chk is not None
         if p.bright:
             ext = X.fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, 10.0 ** waveimg, tset, found.objstr,

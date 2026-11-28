@@ -277,6 +277,12 @@ def test_prefs_advanced_section_edits_base_prefs(app):
     d.advanced["Order 11 sky"].setCurrentIndex(0)
     assert owner.base_prefs.nod_orders == (11,)
     assert d2.advanced["Order 11 sky"].currentIndex() == 1             # --idl2019: sky model
+    assert d.advanced["Order 11 profile"].currentIndex() == 0          # from order 12 (default)
+    d.advanced["Order 11 profile"].setCurrentIndex(1)
+    assert owner.base_prefs.profile_from_order == {}
+    d.advanced["Order 11 profile"].setCurrentIndex(0)
+    assert owner.base_prefs.profile_from_order == {11: 12}
+    assert d2.advanced["Order 11 profile"].currentIndex() == 1         # --idl2019: own fit
     assert PrefsDialog(GuiPrefs()).gsky is None                       # no owner: IDL dialog only
     d.close()
 

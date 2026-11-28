@@ -49,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--nod-orders", nargs="+", metavar="ORD",
                    help="orders sky-subtracted with the nod partner (A-B) instead of the sky model "
                         "(default 11; 'none' = sky model everywhere, as IDL and --idl2019)")
+    p.add_argument("--profile-from", nargs="+", metavar="ORD:SRC",
+                   help="build the object profile of order ORD from order SRC's fitted profile (default 11:12; "
+                        "'none' = every order fits its own, as IDL and --idl2019)")
     p.add_argument("--parallel", action="store_true",
                    help="reduce science frames in parallel with Ray (pip install 'firehose-pyro[ray]')")
     p.add_argument("--workers", type=int, metavar="N",
@@ -88,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         PipelinePrefs,
         ensure_calibrations,
         parse_nod_orders,
+        parse_profile_from,
         select_frames,
     )
     from firehose_pyro.io.firestrct import read_firestrct
@@ -115,6 +119,12 @@ def main(argv: list[str] | None = None) -> int:
             over["nod_orders"] = parse_nod_orders(" ".join(args.nod_orders))
         except ValueError as e:
             log.error("--nod-orders: %s", e)
+            return 2
+    if args.profile_from is not None:
+        try:
+            over["profile_from_order"] = parse_profile_from(" ".join(args.profile_from))
+        except ValueError as e:
+            log.error("--profile-from: %s", e)
             return 2
     if args.debug:
         over["raise_errors"] = True

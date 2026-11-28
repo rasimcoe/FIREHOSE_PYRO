@@ -267,17 +267,20 @@ class Spec1D:
 
 
 def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, npix: int = NPIX,
-                readno: float = 5.0, rejsig: float = 7.0, prof_lim: float | None = 0.4) -> Spec1D:
+                readno: float = 5.0, rejsig: float = 7.0, prof_lim: float | None = 0.4, var_sky=None) -> Spec1D:
     """Port of xidl ``Spec/Extraction/x_extobjopt.pro`` with ``PROFILE=`` given, ``/REBINC``, ``REDBLUE=0``.
 
     All arrays are ``(nspec, nspat)`` (IDL ``[nspec, nspat]``, transposed order cut-outs).
     One cosmic-ray pass (``NCRITER=1``), then optimal sums rebinned onto
     ``10**(crval1 + i*cdelt)``; output bins where less than ``prof_lim`` of the
     profile is unmasked are zeroed.
+    ``var_sky`` (not in xidl; nod orders, :mod:`firehose_pyro.echelle.nod`): use this instead of
+    ``sky`` in the variance model (``rn**2 + P f + var_sky``); ``sky`` is then only the reported sky.
     """
     fx = np.asarray(fx, dtype=F32)
     var = np.asarray(var, dtype=F32)
     sky = np.asarray(sky, dtype=F32)
+    vsky = sky if var_sky is None else np.asarray(var_sky, dtype=F32)
     P = np.asarray(profile, dtype=F32)
     bad = ~(var > 0)
     ivar = np.zeros_like(var)
@@ -294,12 +297,12 @@ def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, 
 
     rn2 = F32(readno) ** 2
     fopt_img = _fopt(ivar)
-    nwvar = rn2 + P * fopt_img + sky
+    nwvar = rn2 + P * fopt_img + vsky
     nwvar[bad] = 0.0
     cr = (fx - P * fopt_img) ** 2 > F32(rejsig) ** 2 * nwvar
     ivar[cr] = 0.0
     fopt_img = _fopt(ivar)
-    nwvar = rn2 + P * fopt_img + sky
+    nwvar = rn2 + P * fopt_img + vsky
     good = (nwvar > 0) & (ivar > 0)
     ivar = np.zeros_like(var)
     ivar[good] = (1.0 / nwvar[good]).astype(F32)
@@ -308,7 +311,7 @@ def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, 
     fopt_den = (msk * P2 * ivar).astype(F32)
     fvar_num = (msk * P).astype(F32)
     fvar_den = fopt_den
-    novar = rn2 + sky
+    novar = rn2 + vsky
     fnovar_den = (msk * P2).astype(F32)
     fnovar_num = (msk * P2 * novar).astype(F32)
     sopt_num = (msk * P2 * sky).astype(F32)
@@ -621,6 +624,71 @@ def _object_profile_points(img, sky, profile, mask, trace, sl, npts: int = 4000)
     return {"x": xr, "data": yd, "x_model": xr[order], "model": pm[order]}
 
 
+#: slit-fraction step of the mean profile of :func:`borrowed_profile`
+BORROW_DU = 0.0025
+
+
+def borrowed_profile(src_profile, src_mask, src_trace, src_l, src_r, dst_mask, dst_trace, dst_l, dst_r,
+                     du: float = BORROW_DU) -> np.ndarray | None:
+    """Object profile for one order built from another order's fitted profile (not in IDL; PUNCHLIST 59).
+
+    ``src_profile``: the full-image profile of the source order (``fire_localskysub``; unit sum per
+    row), used on ``src_mask`` pixels. Per row it is expressed as a density in slit fraction
+    relative to the trace, ``u = (col - trace) / (right - left)``, interpolated onto a ``du`` grid,
+    and the median over the rows with a profile is the mean profile ``p(u)``. Slit fraction
+    rescales the profile by the ratio of the slit widths in pixels (the slit is the same on the
+    sky in every order). For each row of the destination order (``dst_mask``) the profile is
+    ``p((col - dst_trace) / (dst_r - dst_l))``, clipped at 0 and normalised to unit sum.
+    ``*_trace``, ``*_l``, ``*_r``: one value per row. Returns a float32 image (zero off
+    ``dst_mask``), or None if the source has no usable profile.
+    """
+    ny, nx = src_mask.shape
+    cols = np.arange(nx, dtype=np.float64)
+    ugrid = np.arange(-0.5, 0.5 + du / 2, du)
+    stack = []
+    for y in range(ny):
+        c = np.flatnonzero(src_mask[y])
+        if c.size < 3:
+            continue
+        p = np.asarray(src_profile[y, c], dtype=np.float64)
+        s = p.sum()
+        w = float(src_r[y] - src_l[y])
+        if not (s > 0 and w > 0 and np.all(np.isfinite(p))):
+            continue
+        u = (cols[c] - float(src_trace[y])) / w
+        stack.append(np.interp(ugrid, u, p / s * w, left=0.0, right=0.0))
+    if len(stack) < 10:
+        return None
+    dens = np.median(np.asarray(stack), axis=0)
+    if not dens.max() > 0:
+        return None
+    out = np.zeros((ny, nx), dtype=F32)
+    for y in range(ny):
+        c = np.flatnonzero(dst_mask[y])
+        if c.size == 0:
+            continue
+        w = float(dst_r[y] - dst_l[y])
+        if not w > 0:
+            continue
+        p = np.maximum(np.interp((cols[c] - float(dst_trace[y])) / w, ugrid, dens, left=0.0, right=0.0), 0.0)
+        s = p.sum()
+        if s > 0:
+            out[y, c] = (p / s).astype(F32)
+    return out
+
+
+def _extraction_sequence(srt_s2n, borrow: dict[int, int] | None) -> list[int]:
+    """Order indices in S/N order (IDL), but with every profile-borrowing order moved to just after
+    the order it borrows from (``borrow``: order number -> source order number)."""
+    seq = [int(q) for q in srt_s2n]
+    for dst, src in (borrow or {}).items():
+        qd, qs = 31 - int(dst), 31 - int(src)
+        if qd in seq and qs in seq and seq.index(qd) < seq.index(qs):
+            seq.remove(qd)
+            seq.insert(seq.index(qs) + 1, qd)
+    return seq
+
+
 def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slits, objstr: np.ndarray,
                    std: bool = False, box_rad=None, helio_corr: bool = True, helio_kms: float | None = None,
                    helio_mode: str = "correct",
@@ -629,7 +697,8 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                    plot: Callable[[str, dict], None] | None = None,
                    order_progress: Callable[[int, int], None] | None = None,
                    localsky_mode: str = "joint",
-                   localsky_npoly: dict[int, int] | None = None) -> ExtractResult:
+                   localsky_npoly: dict[int, int] | None = None, nod=None,
+                   borrow_profile: dict[int, int] | None = None) -> ExtractResult:
     """Port of ``Extract/fire_echextobj.pro`` (``fire_echextobj``) for one exposure, one object.
 
     ``waveimg``: linear wavelengths (``10**ArcImg``). ``std=True``: boxcar
@@ -653,6 +722,16 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     cancel request) stops the extraction.
     ``localsky_npoly`` (not in IDL): ``{order number: n}`` Legendre order of the local sky in slit
     position for those orders (``fire_localskysub(sky_npoly=)``; used for nod-subtracted orders).
+    ``nod`` (not in IDL): a :class:`firehose_pyro.echelle.nod.NodExtraction` for the nod-subtracted
+    orders, where ``sciimg`` is ``A - B`` and ``skyimage`` its residual sky. There the variance
+    models of ``fire_localskysub`` and ``x_extobjopt`` use ``nod.var_sky`` (both frames' sky and
+    read noise) instead of the sky image, the data cuts (``> -200``, ``-1000 .. 5e5``) apply to
+    ``A - B + sky_A``, and the outputs report frame A's sky ``nod.report_sky``: ``SKY``/``SKY_CTS``,
+    ``skyimage`` (``Final`` ext 2) and ``sciimg`` (ext 0, ``= A - B - local sky + sky_A``).
+    ``borrow_profile`` (not in IDL; PUNCHLIST 59): ``{order: source order}``; the object profile of
+    ``order`` is :func:`borrowed_profile` of the source order's fitted profile (passed to
+    ``fire_localskysub`` as ``profile_input``), and ``order`` is extracted right after the source.
+    Optimal extraction only; ignored with a user ``profile_input``.
     """
     say = progress or (lambda msg: log.info(msg))
 
@@ -752,6 +831,18 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     exptime = float(hdr.get("EXPTIME", 0) or 0)
     order_done = []
     n_todo = sum(1 for q in srt_s2n if orders is None or int(q) in orders)
+    borrow = {} if (boxcar or profile_input is not None or not borrow_profile) else dict(borrow_profile)
+    seq = _extraction_sequence(srt_s2n, borrow) if borrow else srt_s2n
+    src_profiles: dict[int, tuple[np.ndarray, np.ndarray]] = {}     # order -> (profile image, trace)
+    nod_orders = set() if nod is None else {int(o) for o in nod.orders}
+    if nod_orders:
+        onnod = np.isin(omask, list(nod_orders))
+        sciimg = np.array(sciimg, dtype=F32, copy=True)              # ext 0 gets sky_A back in the nod orders
+        cutimg = sciimg.copy()
+        cutimg[onnod] = sciimg[onnod] + np.asarray(nod.report_sky, dtype=F32)[onnod]
+        sci_in = sciimg.copy()
+    else:
+        cutimg = sciimg
 
     def tick():
         if order_progress is None:
@@ -761,13 +852,15 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
         except Exception:                 # noqa: BLE001 - a progress display must never stop a reduction
             log.debug("order progress hook failed", exc_info=True)
     tick()
-    for iorder in srt_s2n:
+    for iorder in seq:
         qq = int(iorder)
         if orders is not None and qq not in orders:
             continue
+        ordnum = 31 - qq
+        isnod = ordnum in nod_orders
         ordind = np.flatnonzero(objstr["ORDER"] == qq)
         objstr["MASKWIDTH"][ordind] = max_hwidth[qq] / F32(2.0)
-        thismask = (omask == 31 - qq) & (waveimg > 0.0) & (sciimg > -200.0)
+        thismask = (omask == 31 - qq) & (waveimg > 0.0) & ((cutimg if isnod else sciimg) > -200.0)
         if not fix_idl_bugs:
             objstr["FWHM"][sci1] = F32(box_rad[0] / 2.0 * 2.35)      # IDL: stale index sci1 (see module doc)
         elif user_box_rad:
@@ -776,12 +869,31 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
         pstruct = None
         if not boxcar:
             r = ObjRow(objstr, int(ordind[0]))
+            prof_in = profile_input
+            if ordnum in borrow:
+                src = int(borrow[ordnum])
+                if src in src_profiles:
+                    sp, strc = src_profiles[src]
+                    qs = 31 - src
+                    prof_in = borrowed_profile(sp, omask == src, strc, slit_l[qs], slit_r[qs], omask == ordnum,
+                                               np.asarray(objstr["XPOS"][int(ordind[0])], dtype=np.float64),
+                                               slit_l[qq], slit_r[qq])
+                    if prof_in is not None:
+                        say(f"fire_echextobj: order {ordnum} uses the profile of order {src}")
+                if prof_in is None:
+                    log.warning("fire_echextobj: no profile from order %d for order %d; fitting its own", src,
+                                ordnum)
             pstruct = fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, r, thismask,
                                        slit_l[qq], slit_r[qq], edgmask, objimage, modelivar, outmask, bsp=0.7,
                                        box_rad=float(box_rad[qq]), sigrej=10.0, sn_gauss=sn_gauss,
-                                       profile_input=profile_input, fix_inmask=fix_idl_bugs,
+                                       profile_input=prof_in, fix_inmask=fix_idl_bugs,
                                        localsky_mode=localsky_mode,
-                                       sky_npoly=(localsky_npoly or {}).get(31 - qq))
+                                       sky_npoly=(localsky_npoly or {}).get(31 - qq),
+                                       var_sky=nod.var_sky if isnod else None,
+                                       cut_img=cutimg if isnod else None)
+            if ordnum in set(borrow.values()):          # profile centred on the re-fitted XPOS
+                src_profiles[ordnum] = (pstruct.profile.copy(),
+                                        np.asarray(objstr["XPOS"][int(ordind[0])], dtype=np.float64))
         for iobj in range(nobj):
             sci2 = row_of(iobj, qq)
             say(f"fire_echextobj: extracting order {31 - qq}, object {alpha[iobj]}")
@@ -807,8 +919,12 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                     prof_img[onord] = pstruct.profile[onord]
                 else:                                # IDL: the last order's profile only
                     prof_img = pstruct.profile.copy()
-                spec = x_extobjopt(timg - tsky, tarc, tvar, tsky, tprof, crval[qq], readno=rdnoise,
-                                   prof_lim=prof_lim)
+                if isnod:                            # sky_A reported; both frames' sky in the variance
+                    spec = x_extobjopt(timg - tsky, tarc, tvar, (nod.report_sky * tmf)[:, sl], tprof, crval[qq],
+                                       readno=rdnoise, prof_lim=prof_lim, var_sky=(nod.var_sky * tmf)[:, sl])
+                else:
+                    spec = x_extobjopt(timg - tsky, tarc, tvar, tsky, tprof, crval[qq], readno=rdnoise,
+                                       prof_lim=prof_lim)
                 if plot is not None:
                     pts = _object_profile_points(sciimg, skyimage, pstruct.profile, tmf, trc, sl)
                     if pts is not None:
@@ -838,6 +954,11 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
             objstr["FLG_ANLY"][sci2] = 1
             if exptime != 0:
                 objstr["EXP"][sci2] = exptime
+        if isnod:                                    # Final ext 2 = sky_A, ext 0 - ext 2 = A - B - local sky
+            onord = omask == ordnum
+            rep = np.asarray(nod.report_sky, dtype=F32)[onord]
+            sciimg[onord] = (sci_in[onord] - skyimage[onord] + rep).astype(F32)
+            skyimage[onord] = rep
         order_done.append(qq)
         tick()
     for name in ("IMG_FIL", "ARC_FIL", "UT"):

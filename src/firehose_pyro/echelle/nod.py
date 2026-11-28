@@ -26,29 +26,38 @@ up to 3x). The header keyword SLITPOS is not used
 (it is unreliable: e.g. 3050 says B but is at A). The first accepted candidate wins; if none,
 the frame keeps the sky model in all orders (``NODPART = 'NONE'``).
 
-Substitution (:func:`nod_substitute`), on the pixels of the nod orders of the FSR order mask only,
-before ``fire_echextobj`` (which is unchanged):
+Extraction inputs (:func:`nod_inputs`), on the pixels of the nod orders of the FSR order mask
+only, before ``fire_echextobj``:
 
-* The sky change between the two exposures (a few % of the sky, ~130 counts in order 11 of
-  J0439 1029-1030) is fitted in ``D`` away from both traces (:func:`difference_background`) and
-  removed: ``D <- D - dS``.
-* ``sciimg' = D + Svar`` and ``skyimage' = Svar`` with ``Svar = 2 * sky_A + rn**2`` (the science
-  frame's global sky model stands in for ``sky_A + sky_B``; ``rn`` = the frame's read noise from
-  READMODE/NRAMP). Then ``sciimg' - skyimage' = D`` is the data, while the variance models of
-  ``fire_localskysub`` and ``x_extobjopt`` (built from the "sky" image plus one read-noise term)
-  include the sky and read noise of both frames. The local sky fit of ``fire_localskysub`` then
-  only models a small residual, as a constant across the slit (the pipeline passes
-  ``localsky_npoly={order: 1}`` to ``fire_echextobj``: with the partner's trace masked, IDL's
-  linear term (order 11 spans >100 columns) was extrapolated over the masked half of the slit).
+* ``sciimg' = D = A - B``.
+* ``skyimage' = R``, the residual sky of ``D`` (:func:`residual_sky_model`, PypeIt-style): the
+  thermal background and OH lines mostly cancel in ``A - B``; what is left is the sky change
+  between the exposures (a few % of the sky, ~130 counts in order 11 of J0439 1029-1030). ``R`` is
+  a B-spline in ``piximg`` (x a Legendre polynomial in slit position, constant by default:
+  ``PipelinePrefs.nod_resid_npoly``) fitted to ``D`` with both traces masked (``max(2 FWHM,
+  aperture)`` around each, capped at half the throw) and the slit edges excluded. The local sky
+  fit of ``fire_localskysub`` then only refines ``R`` by a constant across the slit (the pipeline
+  passes ``localsky_npoly={order: 1}``: with the partner's trace masked, IDL's linear term was
+  extrapolated over the masked half of the slit).
 * ``sciivar' = 1 / (1/ivar_A + 1/ivar_B)`` (0 where either is 0), and 0 within
   ``max(2 FWHM, aperture)`` pixels of the partner's negative trace, capped at half the distance to
   the object (``trace_B = trace_A + (x_neg - x_obj) * slit width``, row by row).
+* :class:`NodExtraction` (``fire_echextobj(nod=)``): the variance models of ``fire_localskysub``
+  and ``x_extobjopt`` use ``var_sky = |sky_A| + |sky_B| + rn**2`` (``sky_A`` = the science frame's
+  global sky model, ``sky_B = sky_A - R``, ``rn`` = the frame's read noise from READMODE/NRAMP;
+  the extractor adds its own read-noise term) plus the object model, instead of the sky image; the
+  data cuts apply to ``D + sky_A``.
 
-Consequences: in the nod orders the ``Final`` sky image (ext 2) and the ``SKY`` column of the
-object file hold ``Svar`` (about twice the sky), not the sky, and ``Final`` ext 0 holds
-``D + Svar``; ``sciimg - skyimage`` is the sky-subtracted frame as everywhere. Provenance goes in
+Products: in the nod orders the ``Final`` sky image (ext 2) and the ``SKY``/``SKY_CTS`` columns hold
+frame A's own sky model ``sky_A``, as in every other order; ``Final`` ext 0 holds ``D - local sky +
+sky_A``, so ``sciimg - skyimage`` is the sky-subtracted frame as everywhere. Provenance goes in
 the ``Final`` and ``Obj`` headers (:func:`provenance_cards`): ``NODPART``, ``NODORDS``,
 ``NODXNEG`` and a HISTORY line. Tellurics are not nod-subtracted (short exposures, sky negligible).
+
+Related (``PipelinePrefs.profile_from_order``, default ``{11: 12}``; ``fire_echextobj(borrow_profile=)``):
+order 11's object profile is built from order 12's fitted profile, because ``fire_gprofile``'s own
+order-11 profile is much broader than the data on faint objects (peak/area 0.18 vs 0.26 on J0439
+1029), which inflates the optimal flux.
 
 Images are numpy ``[y, x]`` (spectral row, spatial column), as in the rest of the pipeline.
 """
@@ -280,90 +289,138 @@ def select_partner(candidates: Sequence[str], load: Callable[[str], tuple[np.nda
 
 
 def negative_trace_mask(objstr: np.ndarray, slit_l: np.ndarray, slit_r: np.ndarray, orders: Sequence[int],
-                        dx: float, nx: int, fwhm_frac: float | None = None) -> np.ndarray:
+                        dx: float, nx: int, fwhm_frac: float | None = None, shift: float | None = None,
+                        scale: float = 1.0) -> np.ndarray:
     """Pixels within ``max(2 FWHM, aperture)`` of the partner's negative trace in ``orders``, but
     never more than half-way to the object (FIRE's nod throw is only ~0.35 of the slit).
 
     ``slit_l``/``slit_r``: order edges, ``(norders, ny)`` (trace index ``31 - order``); the
     negative trace is ``TRACE + dx * (right - left)`` row by row (``dx`` in slit fraction).
     ``fwhm_frac``: FWHM in slit fraction (measured in the verification order); default: ``FWHM``
-    of ``objstr`` (pixels).
+    of ``objstr`` (pixels). ``shift``: mask around ``TRACE + shift * width`` instead (``0`` = the
+    object's own trace, for :func:`residual_sky_model`); the half-width cap stays ``|dx| / 2``.
+    ``scale`` multiplies the half-width (before the cap).
     """
     ny = slit_l.shape[1]
     mask = np.zeros((ny, nx), dtype=bool)
     cols = np.arange(nx)[None, :]
+    off = dx if shift is None else shift
     for o in orders:
         r = order_row(objstr, o)
         qq = 31 - o
         trc = np.asarray(objstr["TRACE"][r][:ny], dtype=np.float64)
         width = (slit_r[qq] - slit_l[qq]).astype(np.float64)
-        neg = trc + dx * width
+        neg = trc + off * width
         if fwhm_frac is not None and fwhm_frac > 0:
             fwhm = fwhm_frac * width
         else:
             fwhm = float(objstr["FWHM"][r])
             if not fwhm > 0:
                 fwhm = 0.12 * width
-        hw = np.maximum(2.0 * fwhm, float(np.max(objstr["APER"][r])))
+        hw = scale * np.maximum(2.0 * fwhm, float(np.max(objstr["APER"][r])))
         hw = np.minimum(hw, 0.5 * abs(dx) * width)      # never past the midpoint towards the object
         mask |= np.abs(cols - neg[:, None]) <= np.broadcast_to(hw, (ny,))[:, None]
     return mask
 
 
-def difference_background(diff: np.ndarray, ivar: np.ndarray, piximg: np.ndarray, tset, omask: np.ndarray,
-                          orders: Sequence[int], x_obj: float, x_neg: float, fwhm_frac: float,
-                          bsp: float = 1.0) -> np.ndarray:
-    """The sky change between the two exposures in ``diff = A - B`` (typically a few % of the sky).
+RESID_BSP = 1.0               # breakpoint spacing (piximg pixels) of the residual sky model
+RESID_SIGREJ = 3.0            # its rejection threshold (sigma)
 
-    A b-spline in the tilted pixel coordinate ``piximg`` (as ``fire_skymodel``: xidl
-    ``long_skysub``) fitted, order by order, to the pixels of ``diff`` away from both traces
-    (more than ``1.2 FWHM``, at least 0.1 of the slit; at least 3 px from the slit edges). Without
-    it, the local sky fit of ``fire_localskysub`` (constant or linear in slit position) can't
-    separate this pedestal from the object's wings on FIRE's short slit, where most of the slit is
-    covered by the two traces: on J0439 1029 the extracted order-11 flux came out 2x too high.
-    Returns a float32 image, zero outside the nod orders.
+
+def residual_sky_model(diff: np.ndarray, ivar: np.ndarray, piximg: np.ndarray, ximg: np.ndarray,
+                       omask: np.ndarray, orders: Sequence[int], objmask: np.ndarray,
+                       edgmask: np.ndarray | None = None, bsp: float = RESID_BSP, spatial_npoly: int = 1,
+                       sigrej: float = RESID_SIGREJ, min_rows: float = 3.0) -> np.ndarray:
+    """Residual sky of the difference frame ``diff = A - B`` (PypeIt-style A-B sky model).
+
+    The thermal background and the OH lines largely cancel in ``A - B``; what remains is the sky
+    change between the two exposures (a few % of the sky: ~130 counts in order 11 of J0439
+    1029-1030, plus OH-line residuals). Order by order, the pixels of ``diff`` that are in the
+    order, good (``ivar > 0``), not within ``edgmask`` and not in ``objmask`` (both traces, see
+    :func:`negative_trace_mask`) are fitted with a cubic B-spline in the tilted pixel coordinate
+    ``piximg`` (breakpoints every ``bsp`` pixels) times a Legendre polynomial of order
+    ``spatial_npoly`` in slit fraction ``ximg`` (1 = constant across the slit; with both traces
+    masked the slit term is only constrained near the slit ends), with ``sigrej`` iterative
+    rejection (xidl ``bspline_longslit`` as in ``fire_skymodel``/``long_skysub``, but on the
+    difference directly: no log-sky pre-rejection, which assumes positive data). If fewer than
+    ``min_rows`` background pixels per row are left, ``spatial_npoly`` drops to 1; if fewer than
+    50, the order's model is zero (with a warning). Returns a float32 image, zero outside the nod
+    orders. Not in IDL FIREHOSE (PUNCHLIST 59).
     """
-    from firehose_pyro.echelle.ordermask import slits2mask, slits2x
-    from firehose_pyro.echelle.sky import skysub
-    ximg, edg = slits2x(tset, tol_edg=3)
-    slitmask = slits2mask(tset)
+    from firehose_pyro.echelle import _extract_numerics as XN
     out = np.zeros(diff.shape, dtype=np.float32)
     ny = diff.shape[0]
+    d_all = np.asarray(diff, dtype=np.float64)
+    iv_all = np.asarray(ivar, dtype=np.float64)
+    pix_all = np.asarray(piximg, dtype=np.float64)
+    x_all = np.asarray(ximg, dtype=np.float64)
     for o in orders:
-        on = (omask == o) & (ivar > 0) & ~edg & (ximg > 0)
-        w = max(1.2 * fwhm_frac, 0.1) if np.isfinite(fwhm_frac) else 0.2
-        while True:
-            bgm = on & (np.abs(ximg - x_obj) > w) & (np.abs(ximg - x_neg) > w)
-            if bgm.sum() >= 3 * ny or w <= 0.1:
-                break
-            w = max(0.8 * w, 0.1)
-        if bgm.sum() < 10:
-            log.warning("nod: no background pixels in order %d; sky change between the exposures not removed", o)
-            continue
-        slit = 32 - o                                   # slit index (1-based) of order o
-        sm = np.where(slitmask == slit, slitmask, 0)
-        bg = skysub(diff, ivar * bgm, piximg, sm, skymask=bgm, bsp=bsp, islit=slit)
         sel = omask == o
-        out[sel] = bg[sel]
+        bg = sel & (iv_all > 0) & ~objmask & np.isfinite(d_all)
+        if edgmask is not None:
+            bg &= ~edgmask
+        nbg = int(bg.sum())
+        if nbg < 50:
+            log.warning("nod: only %d background pixels in order %d; no residual sky model", nbg, o)
+            continue
+        npoly = int(spatial_npoly) if nbg >= min_rows * ny * max(int(spatial_npoly), 1) else 1
+        idx = np.flatnonzero(bg.ravel())
+        idx = idx[np.argsort(pix_all.ravel()[idx], kind="stable")]
+        w = pix_all.ravel()[idx]
+        xs = x_all.ravel()[idx]
+        basis = XN.flegendre(2.0 * xs - 1.0, max(npoly, 1))
+        fullbkpt = XN.bspline_bkpts(w.astype(np.float32), nord=4, bkspace=bsp)[0]
+        r = XN.bspline_longslit(w, d_all.ravel()[idx], iv_all.ravel()[idx], basis, fullbkpt=fullbkpt,
+                                upper=sigrej, lower=sigrej, groupbadpix=True, maxrej=10)
+        if r.sset is None:
+            log.warning("nod: residual sky fit failed in order %d; no residual sky model", o)
+            continue
+        sset = XN.Bspline(r.sset.fullbkpt, r.sset.nord, npoly=max(npoly, 1))
+        sset.coeff = r.sset.coeff.copy()
+        sset.bkmask = r.sset.bkmask.copy()
+        sset.xmin, sset.xmax = 0.0, 1.0
+        out[sel] = XN.bspline_valu(pix_all[sel], sset, x2=x_all[sel]).astype(np.float32)
     return out
 
 
-def nod_substitute(sciimg: np.ndarray, sciivar: np.ndarray, skyimage: np.ndarray, partner_img: np.ndarray,
-                   partner_ivar: np.ndarray, omask: np.ndarray, orders: Sequence[int], readnoise: float,
-                   neg_mask: np.ndarray | None = None, background: np.ndarray | None = None
-                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(sciimg', sciivar', skyimage')`` with the nod orders replaced (module docstring); other pixels untouched.
-    ``background``: the sky change between the exposures (:func:`difference_background`), removed from ``D``."""
+@dataclass
+class NodExtraction:
+    """What ``fire_echextobj`` needs for the nod orders (``nod=``; :func:`nod_inputs`).
+
+    ``var_sky``: the sky + read-noise variance of ``A - B`` (``|sky_A| + |sky_B| + rn**2``, with
+    ``sky_B = sky_A - R``); the extractor's variance model is ``|var_sky + object| + rn**2`` there
+    instead of being built from its sky image (which holds only the residual ``R``).
+    ``report_sky``: frame A's own sky model (the global ``fire_skymodel`` sky), stored as the sky
+    in ``Final`` ext 2 and the ``SKY``/``SKY_CTS`` columns, as in every other order (and
+    ``Final`` ext 0 = ``D - local sky + sky_A`` so that ext 0 - ext 2 is the sky-subtracted frame).
+    Both are float32 images; only their nod-order pixels are used."""
+    orders: tuple[int, ...]
+    var_sky: np.ndarray
+    report_sky: np.ndarray
+
+
+def nod_inputs(sciimg: np.ndarray, sciivar: np.ndarray, skyimage: np.ndarray, partner_img: np.ndarray,
+               partner_ivar: np.ndarray, omask: np.ndarray, orders: Sequence[int], readnoise: float,
+               neg_mask: np.ndarray | None = None, residual: np.ndarray | None = None
+               ) -> tuple[np.ndarray, np.ndarray, np.ndarray, NodExtraction]:
+    """Extraction inputs with the nod orders replaced (module docstring): ``(sciimg', sciivar',
+    skyimage', NodExtraction)``; other pixels untouched (bit for bit).
+
+    In the nod orders ``sciimg' = D = A - B``, ``skyimage' = R`` (``residual``, the
+    :func:`residual_sky_model` of ``D``; 0 if None), ``sciivar' = 1 / (1/ivar_A + 1/ivar_B)``
+    (0 where either is 0 and in ``neg_mask``)."""
     sel = np.isin(omask, [int(o) for o in orders])
     sci = np.array(sciimg, dtype=np.float32, copy=True)
     ivar = np.array(sciivar, dtype=np.float32, copy=True)
     sky = np.array(skyimage, dtype=np.float32, copy=True)
-    svar = 2.0 * np.asarray(skyimage, dtype=np.float64)[sel] + float(readnoise) ** 2
-    d = np.asarray(sciimg, dtype=np.float64)[sel] - np.asarray(partner_img, dtype=np.float64)[sel]
-    if background is not None:
-        d = d - np.asarray(background, dtype=np.float64)[sel]
-    sci[sel] = d + svar
-    sky[sel] = svar
+    sky_a = np.asarray(skyimage, dtype=np.float64)[sel]
+    res = np.zeros(sky_a.shape) if residual is None else np.asarray(residual, dtype=np.float64)[sel]
+    sci[sel] = np.asarray(sciimg, dtype=np.float64)[sel] - np.asarray(partner_img, dtype=np.float64)[sel]
+    sky[sel] = res
+    var_sky = np.zeros(sci.shape, dtype=np.float32)
+    var_sky[sel] = np.abs(sky_a) + np.abs(sky_a - res) + float(readnoise) ** 2
+    report = np.zeros(sci.shape, dtype=np.float32)
+    report[sel] = sky_a
     a = np.asarray(sciivar, dtype=np.float64)[sel]
     b = np.asarray(partner_ivar, dtype=np.float64)[sel]
     good = (a > 0) & (b > 0)
@@ -372,7 +429,7 @@ def nod_substitute(sciimg: np.ndarray, sciivar: np.ndarray, skyimage: np.ndarray
     if neg_mask is not None:
         comb[neg_mask[sel]] = 0.0
     ivar[sel] = comb
-    return sci, ivar, sky
+    return sci, ivar, sky, NodExtraction(tuple(int(o) for o in orders), var_sky, report)
 
 
 def provenance_cards(hdr, partner: NodPartner | None, orders: Sequence[int]) -> None:
@@ -393,4 +450,4 @@ def provenance_cards(hdr, partner: NodPartner | None, orders: Sequence[int]) -> 
 
 
 __all__ = ["nod_candidates", "verify_partner", "collapse_profile", "select_partner", "negative_trace_mask",
-           "nod_substitute", "provenance_cards", "NodPartner", "PartnerCheck"]
+           "residual_sky_model", "nod_inputs", "provenance_cards", "NodPartner", "PartnerCheck", "NodExtraction"]

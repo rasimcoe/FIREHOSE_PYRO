@@ -64,6 +64,8 @@ apply_illumflat = true
 helio_mode = "correct"     # or "idl"
 save_global_sky = false    # also write Final/gsky####.fits.gz
 nod_orders = [11]          # orders sky-subtracted with the nod partner (A-B); "none" = sky model everywhere
+nod_resid_npoly = 1        # slit-position order of the A-B residual sky model (1 = constant)
+profile_from_order = "11:12"   # order 11's object profile from order 12's fit; "none" = each order its own
 ```
 
 Precedence: defaults < `--idl2019` < `--prefs` < explicit options. The interactive modes
@@ -88,9 +90,23 @@ object (the SLITPOS header keyword is not used; it is unreliable). Without a val
 keeps the sky model, with a warning. The pairing is logged (`[1029] order 11: nod partner fire_1030
 (B at 0.71; ...)`) and recorded in the `Final` and `Obj` headers: `NODPART` (partner file, or
 `NONE`), `NODORDS`, `NODXNEG`/`NODXOBJ` (partner/object slit position in order 15) and a HISTORY
-line. In the nod orders the `Final` sky image (ext 2) and the object file's `SKY` hold about twice
-the sky (the variance of both frames), not the sky. Tellurics are not nod-subtracted. Details:
-`firehose_pyro.echelle.nod`.
+line. What is left of the sky in A−B (the sky change between the exposures) is modelled
+PypeIt-style: a B-spline along the order (tilted pixel coordinate), constant across the slit by
+default (`nod_resid_npoly`), fitted with both traces and the slit edges masked; the extraction
+subtracts it and refines it by a constant. The variance includes the sky and read noise of both
+frames. As in every other order, the `Final` sky image (ext 2) and the object file's `SKY` hold the
+frame's own sky model, and ext 0 − ext 2 is the sky-subtracted frame (here A − B − residual sky).
+Tellurics are not nod-subtracted. Details: `firehose_pyro.echelle.nod`.
+
+### Order 11: profile from order 12 (`--profile-from`)
+
+`fire_gprofile`'s fitted order-11 profile comes out much broader than the data on faint objects
+(peak/area 0.18 vs 0.26 on J0439), which inflates the optimal flux. By default order 11 therefore
+uses order 12's fitted profile: its median shape in slit fraction relative to the trace, recentred
+on order 11's trace and stretched to order 11's slit width in pixels (order 11 is extracted right
+after order 12). `--profile-from none` (or `profile_from_order = "none"`, Preferences ▸ Advanced ▸
+"Order 11 profile" ▸ "Own fit (IDL)", or `--idl2019`) fits every order's own profile;
+`--profile-from 11:12 13:12` adds orders. Optimal extraction only.
 
 ### `--idl2019`
 
@@ -99,7 +115,8 @@ the struct (the IDL source forces ThAr), archive shift `auto` (44), flat-edge tw
 level 0.8, the order-11 trace offset 0.05, IDL's heliocentric velocities, gain 1.2, and the
 illumination flat applied to telluric frames but **not** to science frames (that is the only way the
 2019 `Final` images are reproduced bit-exactly), the known IDL bugs kept (`fix_idl_bugs = false`), and
-the sky model in every order (no nod subtraction, `nod_orders = ()`).
+the sky model in every order (no nod subtraction, `nod_orders = ()`) and every order's own profile
+(`profile_from_order = {}`).
 
 By default (owner decision 2026-11-27) the known IDL bugs are fixed: slit tilts (full 4×3 surface,
 PUNCHLIST 9, 10), the order-11 template shift in the arc fit (19), the sky breakpoint-spacing creep (24)

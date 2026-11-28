@@ -87,6 +87,10 @@ ADVANCED = [
                       ("Sky model (IDL)", {"nod_orders": ()})],
      "Order 11: subtract the nod partner (opposite slit position) instead of modelling the thermal sky "
      "(PUNCHLIST 59)"),
+    ("Order 11 profile", [("From order 12", {"profile_from_order": {11: 12}}),
+                          ("Own fit (IDL)", {"profile_from_order": {}})],
+     "Order 11: use order 12's fitted spatial profile (recentred on order 11's trace, scaled to its slit width) "
+     "instead of fitting order 11's own, which comes out too broad on faint objects (PUNCHLIST 59)"),
     ("Heliocentric correction", [("Correct", {"helio_mode": "correct"}), ("IDL (2019)", {"helio_mode": "idl"})],
      "IDL's correction is off by up to 0.12 km/s (PUNCHLIST 27)"),
     ("Detector gain", [("1.2 (header)", {"fix_gain": False}), ("1.34", {"fix_gain": True})],

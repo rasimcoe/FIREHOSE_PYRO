@@ -307,7 +307,7 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
                      objimage, modelivar, outmask, bsp: float = 0.7, box_rad: float = 14, niter: int = 4,
                      sigrej: float = 10.0, sn_gauss: float = 3.5, skysample: bool = True,
                      profile_input=None, fix_inmask: bool = True, localsky_mode: str = "joint",
-                     sky_npoly: int | None = None) -> ProfileStruct:
+                     sky_npoly: int | None = None, var_sky=None, cut_img=None) -> ProfileStruct:
     """Port of ``Extract/fire_localskysub.pro`` for one object on one order.
 
     ``obj`` is a dict-like record with ``XPOS``, ``YPOS``, ``FWHM``, ``FWHMFIT``,
@@ -319,6 +319,11 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
     spans more than 100 columns, else 1); the pipeline passes 1 for nod-subtracted orders
     (:mod:`firehose_pyro.echelle.nod`), where the partner's trace is masked and a slope would be
     extrapolated over it.
+    ``var_sky`` (not in IDL; nod orders): image of the sky + extra read-noise variance; the
+    variance model is then ``|var_sky + object| + rn**2`` instead of ``|sky + object - sqrt(2) rn|
+    + rn**2`` from the fitted sky (which in a nod order is only the residual of ``A - B``).
+    ``cut_img`` (not in IDL; nod orders): image the data-range cuts (``-1000 < img < 5e5``) are
+    applied to instead of ``sciimg`` (``A - B`` is legitimately negative on the partner's trace).
     """
     ny, nx = sciimg.shape
     thisind = thismask.astype(bool)
@@ -332,8 +337,9 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
     sc = np.flatnonzero(scope)
     mincol = max(int(np.floor(np.min(xx1))), int(sc.min()))
     maxcol = min(int(np.ceil(np.max(xx2))), int(sc.max()))
+    cimg = sciimg if cut_img is None else cut_img
     with np.errstate(invalid="ignore"):
-        mask = thisind & (sciivar > 0) & np.isfinite(sciimg) & (sciimg < 5.0e5) & (sciimg > -1000.0)
+        mask = thisind & (sciivar > 0) & np.isfinite(sciimg) & (cimg < 5.0e5) & (cimg > -1000.0)
     skymask = mask & ~edgmask.astype(bool)
     nc = maxcol - mincol + 1
     npoly = (2 if nc > 100 else 1) if sky_npoly is None else int(sky_npoly)
@@ -435,8 +441,13 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
             flat(skyimage)[isub_t] = sb
             flat(objimage)[isub_t] = ob
             img_minsky_f[isub_t] = (sciimg.ravel()[isub_t] - sb).astype(F32)
-            var = (np.abs(sb + ob - np.sqrt(F32(2.0)) * rn) + rn**2).astype(F32)
-            varnoobj.ravel()[isub_t] = (np.abs(sb - np.sqrt(F32(2.0)) * rn) + rn**2).astype(F32)
+            if var_sky is None:
+                var = (np.abs(sb + ob - np.sqrt(F32(2.0)) * rn) + rn**2).astype(F32)
+                varnoobj.ravel()[isub_t] = (np.abs(sb - np.sqrt(F32(2.0)) * rn) + rn**2).astype(F32)
+            else:
+                vs = np.asarray(var_sky, dtype=F32).ravel()[isub_t]
+                var = (np.abs(vs + ob) + rn**2).astype(F32)
+                varnoobj.ravel()[isub_t] = (np.abs(vs) + rn**2).astype(F32)
             flat(modelivar)[isub_t] = ((var > 0.0) / (var + 3 * (var <= 0.0))).astype(F32)
             ig1 = skymask.ravel()[isub_t]
             flat(outmask)[isub_t[ig1]] = sky.outmask[ithis[ig1]]
