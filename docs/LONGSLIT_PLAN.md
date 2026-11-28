@@ -181,19 +181,27 @@ rows above if their results agree with IDL, but the project rule is to match IDL
 * **(f)** Parameters fall back to LowRedux's "unknown telescope" defaults (no FIRE branch in
   `long_reduce_params`).
 
-## 7. Open questions for the owner
+## 7. Owner decisions (2026-11-28)
+
+* **Flat lamps:** 1.7 and 2.1 are lamp voltages; 2.1 V is hotter, the owner's guess is that it is the
+  "blue" flat, to be checked. Test-night levels (median of 3 frames, illuminated pixels): 2.1 V is
+  2–4× brighter in every row band (rows 0–400: 143 vs 36 DN; rows 1500–1800: 7169 vs 3268 DN) and
+  neither setting comes near saturation (peaks below 10,000 DN). The 2.1/1.7 ratio is largest at
+  low rows, which for a hotter lamp suggests the shorter wavelengths are there, while IDL applies
+  the "blue" flat at rows above `splitrow`. Settle with the wavelength solution (stage 2) before
+  building the flat.
+* **IDL quirks (a)–(c): fix by default**, reproducible as for echelle.
+* **GUI: keep the IDL windows as they were**; batch reduction as a later option.
+* **Telluric correction inside FIREHOSE for LD: yes** (the ported xtellcor).
+* **Frame 0025** was left out on purpose.
+* **Wavelengths from the arc lamps** (as IDL); add a check against OH sky lines in the science
+  frames for consistency and time-dependent offsets (flexure).
+
+## 8. Open questions for the owner
 
 1. **IDL reduction of the test night** (asked of the user): needed for golden tests.
-2. **Blue vs red flats:** which lamp setting is "blue" and which "red" (`Domeflat_1.7` vs
-   `Domeflat_2.1`)? Is `splitrow = 1150` still the right transition row?
-3. **Fix quirks (a)–(c) by default** (with `--idl2019`-style reproduction), as for echelle?
-4. **Workflow:** keep the IDL one-frame-at-a-time window only, or also offer a frame table and
-   batch reduction (and parallel runs) as in the echelle GUI?
-5. **Telluric correction inside FIREHOSE** for LD with the ported xtellcor (IDL LD left it to
-   Spextool)? And fluxing/co-adding (`fire_sensfunc_ld`, `fire_fluxcal_ld`, `fire_coadd_ld` exist
-   but were never wired)?
-6. **Nodded pairs:** IDL uses an optional "Sky" frame (A−B). Pair A/B frames automatically (as the
-   echelle order-11 nod code does), or keep the manual Sky field?
-7. **Frame 0025** (a telluric exposure) is missing from the download: intentional?
-8. **OH vs arc lamps:** the IDL GUI always uses the NeAr lamp list; is OH-based calibration of the
-   science frames (files exist in `LowDispersion/`) wanted?
+2. **`splitrow = 1150`:** still the right blue/red transition row? (Check with the wavelength solution.)
+3. **Fluxing/co-adding:** `fire_sensfunc_ld`, `fire_fluxcal_ld`, `fire_coadd_ld` exist but were never
+   wired. Include them with the telluric step, or later?
+4. **Nodded pairs:** keep the manual "Sky" field as in IDL (the GUI stays as it was); automatic A/B
+   pairing could come with batch mode.
