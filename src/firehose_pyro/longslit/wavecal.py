@@ -118,6 +118,7 @@ class Reident:
     pix: np.ndarray          # reidentified, re-centroided line positions in the object arc
     wave: np.ndarray
     good: np.ndarray         # False where the re-centroid failed (IDL flg_plt = 0)
+    pix_range: tuple | None = None   # (first line, last line, extrapolation) of the final solution
 
 
 def fire_reidentify(arc_obj: np.ndarray, archive: ArcArchive, mxshift: int = 300) -> Reident:
@@ -250,14 +251,43 @@ def auto_id_more(arc1d: np.ndarray, st: LineState, fitstr: FitStr, mxoff: float 
     return out
 
 
-def solve_1d(reid: Reident, archive: ArcArchive):
+#: Owner decision 2026-11-28: 1-D fit order 8 (the archived solution, IDL's seed, is POLY order 10; with
+#: the ~37 NeAr lines order 8 fits to ~5 A rms while order 10 swings by ~800 A beyond the last line).
+WAVE_NORD = 8
+
+
+def solve_1d(reid: Reident, archive: ArcArchive, nord: int | None = WAVE_NORD):
     """Automatic replacement of ``x_identify``: ``x_fitrej`` of the reidentified lines with the archived
-    fit's function, order and rejection settings. Returns the ``FitRejResult``."""
+    fit's function and rejection settings, order ``nord`` (None: the archived order, 10). Returns the
+    ``FitRejResult``."""
     fs = archive.calib.copy()
+    if nord is not None:
+        fs.nord = int(nord)
     res = x_fitrej(reid.pix[reid.good], reid.wave[reid.good], fs)
     if res is None:
         raise RuntimeError("fire_wavesolve_ld: 1-D wavelength fit failed")
     return res
+
+
+def eval_wavelength(pix, fitstr: FitStr, pmin: float, pmax: float, extrapolate: str = "quadratic") -> np.ndarray:
+    """The 1-D solution at pixel coordinates ``pix``, with a controlled extrapolation outside the arc
+    lines' range ``[pmin, pmax]`` (owner decision 2026-11-28; IDL evaluates the polynomial everywhere):
+    ``'quadratic'`` continues from each end with the fit's value, slope and curvature there (a polynomial of
+    order 8-10 is unstable beyond its last point); ``'none'`` evaluates the fit everywhere (IDL)."""
+    pix = np.asarray(pix, dtype=np.float64)
+    lam = np.asarray(x_calcfit(pix, fitstr), dtype=np.float64)
+    if extrapolate == "none":
+        return lam
+    h = 1.0
+    for edge, sel in ((pmin, pix < pmin), (pmax, pix > pmax)):
+        if not np.any(sel):
+            continue
+        e3 = np.asarray(x_calcfit(np.array([edge - h, edge, edge + h]), fitstr), dtype=np.float64)
+        d1 = (e3[2] - e3[0]) / (2 * h)
+        d2 = (e3[2] - 2 * e3[1] + e3[0]) / h ** 2
+        dx = pix[sel] - edge
+        lam[sel] = e3[1] + d1 * dx + 0.5 * d2 * dx ** 2
+    return lam
 
 
 # --------------------------------------------------------------------------- long_wavepix
@@ -412,7 +442,8 @@ class ArcSolution:
 
 
 def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str | os.PathLike | None = None,
-                      archive: ArcArchive | None = None, identify=None) -> ArcSolution:
+                      archive: ArcArchive | None = None, identify=None, nord: int | None = WAVE_NORD,
+                      extrapolate: str = "quadratic") -> ArcSolution:
     """GUI "Solve Arc": arc -> 1-D solution -> tilts -> wavelength image.
 
     ``identify`` (optional; the GUI passes the Qt line-ID dialog, IDL ``x_identify``): called as
@@ -428,7 +459,7 @@ def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str |
     archive = load_archive() if archive is None else archive
     arc1d = arc_spectrum(arcimg, arcivar, slits)
     reid = fire_reidentify(arc1d, archive)
-    fit = solve_1d(reid, archive)
+    fit = solve_1d(reid, archive, nord=nord)
     interactive = False
     if identify is not None:
         got = identify(arc1d, seed_lines(reid), archive.calib.copy(), fit)
@@ -446,7 +477,10 @@ def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str |
     from firehose_pyro.echelle.ordermask import slits2mask
     inslit = slits2mask(slits) > 0
     waveimg = np.zeros_like(piximg)
-    waveimg[inslit] = x_calcfit(piximg[inslit].astype(np.float64), fit.fitstr)
+    used_pix = reid.pix[np.flatnonzero(reid.good)[fit.gdpt]]
+    pmin, pmax = float(used_pix.min()), float(used_pix.max())
+    waveimg[inslit] = eval_wavelength(piximg[inslit], fit.fitstr, pmin, pmax, extrapolate=extrapolate)
+    reid.pix_range = (pmin, pmax, extrapolate)
     fw = line_fwhm(arc1d, reid.pix[reid.good])
     fwg = fw[fw > 0]
     fwhm_median = float(np.median(fwg)) if fwg.size else 0.0
@@ -479,6 +513,12 @@ def write_arcimg(path: str | os.PathLike, sol: ArcSolution, header: fits.Header 
     hdr["WAVERMS"] = (sol.fit.fitstr.rms, "1-D fit rms (Angstrom)")
     hdr["NLINES"] = (int(sol.fit.gdpt.size), "lines kept in the 1-D fit")
     hdr["WAVEAUTO"] = (not sol.interactive, "T: automatic fit; F: interactive line ID")
+    hdr["WAVEORD"] = (int(sol.fit.fitstr.nord), "1-D fit order")
+    pr = getattr(sol.reid, "pix_range", None)
+    if pr is not None:
+        hdr["WAVEPMIN"] = (pr[0], "first arc line used (pixel)")
+        hdr["WAVEPMAX"] = (pr[1], "last arc line used (pixel)")
+        hdr["WAVEXTR"] = (pr[2], "extrapolation beyond the lines")
     t = sol.tset2d
     pix = fits.BinTableHDU.from_columns([
         fits.Column("COEFF2D", "25E", dim="(5, 5)", array=t.coeff2d.astype(np.float32)),

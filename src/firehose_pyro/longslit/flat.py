@@ -18,6 +18,9 @@ Deviations (fixed by default; ``fix_idl_bugs=False`` reproduces IDL):
   arrays in wavelength-sorted order (``specmodel1`` vs ``illummodel1[xs]``, ``image[xs]``), so the
   model is scrambled among pixels of similar wavelength (the slit tilt spans ~10 rows on the test
   night). Fixed: ``specmodel1[xs]``.
+* Owner decision (2026-11-28): the pixel flat is 1.0 above 2.0 um (:data:`FLAT_MAX_WAVE`,
+  :func:`lamp_limit`), where the dome lamp does not dominate (the flat's structure there, multiplied by
+  a sky ~70x the object, wrecked the K band; IDL never noticed because its flat was applied rotated).
 * Owner decision (2026-11-28): the "blue" flat is whichever set is brighter at the blue (low) rows;
   if the two inputs are the other way round they are swapped, with a warning. (IDL takes the GUI
   fields as given.)
@@ -239,12 +242,34 @@ def fire_superflat_work(comp_dn: np.ndarray, hdr: fits.Header, slits: SlitSet, t
     return flat
 
 
+#: Owner decision 2026-11-28: the pixel flat is set to 1 where the dome lamp does not dominate. On the
+#: test night applying it beyond ~2.1 um made the A and B nod positions disagree by tens of percent
+#: (1% flat structure x a sky 70x brighter than the object), while below 2.0 um it changed nothing
+#: measurable. ``None`` applies the flat everywhere (IDL intent).
+FLAT_MAX_WAVE = 2.0
+
+
+def lamp_limit(flat: np.ndarray, waveimg: np.ndarray | None, max_wave_um: float | None = FLAT_MAX_WAVE) -> np.ndarray:
+    """Set the pixel flat to 1 at wavelengths above ``max_wave_um`` (microns) (not IDL; see :data:`FLAT_MAX_WAVE`)."""
+    if max_wave_um is None or waveimg is None:
+        return flat
+    out = np.array(flat, dtype=F32, copy=True)
+    out[(waveimg > 0) & (waveimg / 1e4 > max_wave_um)] = 1.0
+    return out
+
+
 def make_flat(blue: Sequence[str | os.PathLike], red: Sequence[str | os.PathLike], slits: SlitSet,
               tset2d: TiltSet | None = None, splitrow: int = 1150, outfile: str | os.PathLike | None = None,
-              fix_idl_bugs: bool = True) -> tuple[np.ndarray, dict]:
-    """GUI "Make Flat": composite of the blue and red flats, then the pixel flat (``Flat/PixFlat_####.fits``)."""
+              fix_idl_bugs: bool = True, waveimg: np.ndarray | None = None,
+              max_wave_um: float | None = FLAT_MAX_WAVE) -> tuple[np.ndarray, dict]:
+    """GUI "Make Flat": composite of the blue and red flats, then the pixel flat (``Flat/PixFlat_####.fits``).
+
+    ``waveimg`` (Angstrom) + ``max_wave_um``: the flat is 1 above that wavelength (:func:`lamp_limit`).
+    """
     comp, hdr, info = composite_flat(blue, red, splitrow=splitrow, fix_idl_bugs=fix_idl_bugs)
     flat = fire_superflat_work(comp, hdr, slits, tset2d, fix_idl_bugs=fix_idl_bugs)
+    flat = lamp_limit(flat, waveimg, max_wave_um)
+    info["max_wave_um"] = max_wave_um if waveimg is not None else None
     if outfile is not None:
         h = hdr.copy()
         for k in ("SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "EXTEND", "BZERO", "BSCALE"):
@@ -252,6 +277,8 @@ def make_flat(blue: Sequence[str | os.PathLike], red: Sequence[str | os.PathLike
         h["NEXP"] = (len(blue) + len(red), "Number of exposures in this file")
         h["SPLITROW"] = (int(max(splitrow, 600)), "blue/red flat transition row")
         h["FLATSWAP"] = (bool(info["swapped"]), "blue/red inputs swapped (brighter-in-blue rule)")
+        if info.get("max_wave_um") is not None:
+            h["FLATMAXW"] = (float(info["max_wave_um"]), "flat set to 1 above this wavelength (um)")
         for i, f in enumerate(list(blue) + list(red)):
             h[f"FILE{i + 1:02d}"] = os.path.basename(str(f))
         fits.PrimaryHDU(flat, header=h).writeto(outfile, overwrite=True)
