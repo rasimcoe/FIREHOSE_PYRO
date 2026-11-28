@@ -115,7 +115,9 @@ print(result.summary())
 ## Tests that need external data
 
 - `FIREHOSE_LEGACY_DIR=/path/to/FIREHOSE`: checkout of the legacy IDL repo. Enables the asset round-trip and instrumenter tests.
-- `FIREHOSE_GOLDEN=/path/to/golden`: unpacked golden reference bundles. Enables stage regression tests (from Phase 1 onward).
+- `FIREHOSE_GOLDEN=/path/to/golden`: unpacked golden reference bundles (the IDL reduction of
+  January 2019). Enables the stage regression tests against IDL. The bundles (5.7 GB) are not
+  public; without them these tests are skipped and the rest of the suite runs normally.
 
 ## License
 
