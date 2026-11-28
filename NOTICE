@@ -1,0 +1,134 @@
+FIREHOSE_PYRO: third-party credits, licenses and data provenance
+=================================================================
+
+FIREHOSE_PYRO is distributed under the BSD 3-Clause license (see LICENSE). It is a Python
+translation of the IDL FIREHOSE pipeline (https://github.com/rasimcoe/FIREHOSE, R. Simcoe et al.)
+and of routines FIREHOSE called from the IDL libraries below. No IDL source is distributed; the
+ported modules name the IDL routine each function was translated from.
+
+-----------------------------------------------------------------------------------------------
+1. Spextool (M. Cushing, W. Vacca, J. Rayner; NASA IRTF)
+-----------------------------------------------------------------------------------------------
+The telluric correction (src/firehose_pyro/telluric/, src/firehose_pyro/gui/telluric_panels/) is
+a translation of FIREHOSE's customised Spextool routines (xtellcor, xconkern, xscalelines,
+xfindshift, vegacorr and their callees). The data files telluric/lvega5.fits, telluric/lvega99.fits
+(Kurucz model of Vega), telluric/atrans.fits (atmospheric transmission) and telluric/xputs.fits were
+converted from Spextool's data directory.
+
+The IDL Spextool carries no explicit license. PERMISSION FROM THE AUTHORS IS PENDING
+(docs/PUNCHLIST.md item 58); this section will record their terms.
+
+The Spextool authors ask users to cite:
+  Cushing, M. C., Vacca, W. D., & Rayner, J. T. 2004, PASP, 116, 362
+  Vacca, W. D., Cushing, M. C., & Rayner, J. T. 2003, PASP, 115, 389
+
+pySpextool (https://github.com/pyspextool/pyspextool, BSD-3-Clause) was used for cross-checks
+only; no pySpextool code is included.
+
+-----------------------------------------------------------------------------------------------
+2. SDSS idlutils (D. Schlegel, S. Burles, et al.)
+-----------------------------------------------------------------------------------------------
+Translations of bspline_iterfit and related B-spline routines, trace_crude, trace_fweight,
+trace_gweight, djs_iterstat, djs_median, djs_avsigclip and djs_reject (src/firehose_pyro/echelle/,
+src/firehose_pyro/combine/). idlutils (https://github.com/sdss/idlutils) carries no explicit
+license for these routines. PERMISSION IS PENDING (docs/PUNCHLIST.md item 58).
+
+-----------------------------------------------------------------------------------------------
+3. XIDL (J. X. Prochaska et al.)
+-----------------------------------------------------------------------------------------------
+Translations of x_extobjopt, x_rebin2dspec, x_setaper, x_fndpeaks, the LowRedux long_* routines
+(J. Hennawi, S. Burles, et al.) and related routines. License (https://github.com/profxj/xidl):
+
+ XIDL is a suite of programs using IDL, mainly for astrophysics.
+
+ Copyright (C) <2015>  <J. Xavier Prochaska>
+ All rights reserved.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+     * Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+     * Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+     * Neither the name of the <organization> nor the
+       names of its contributors may be used to endorse or promote products
+       derived from this software without specific prior written permission.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+ DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-----------------------------------------------------------------------------------------------
+4. IDL Astronomy User's Library (W. Landsman et al.)
+-----------------------------------------------------------------------------------------------
+Translations of sxaddpar/sxdelpar header behaviour, tabinv, linterp, ccm_unred and juldate.
+License (https://github.com/wlandsman/IDLAstro):
+
+ Copyright (c) 2014, Wayne Landsman
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are
+ met:
+
+     Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+
+     Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in
+     the documentation and/or other materials provided with the
+     distribution.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-----------------------------------------------------------------------------------------------
+5. MPFIT, MPFITPEAK, GAUSS1 (C. Markwardt)
+-----------------------------------------------------------------------------------------------
+Translations of the Gaussian peak model and fit (src/firehose_pyro/combine/_numerics.py,
+echelle/flat.py, echelle/findobj.py, echelle/trace.py, telluric/_numerics.py, telluric/kernel.py).
+Notice, reproduced unchanged from mpfitpeak.pro and gauss1.pro as the license requires:
+
+ ; Copyright (C) 1997-2001, 2003, 2005, Craig Markwardt
+ ; This software is provided as is without any warranty whatsoever.
+ ; Permission to use, copy, modify, and distribute modified or
+ ; unmodified copies is granted, provided this copyright and disclaimer
+ ; are included unchanged.
+
+ ; Copyright (C) 1998,1999,2001, Craig Markwardt
+ ; This software is provided as is without any warranty whatsoever.
+ ; Permission to use, copy, modify, and distribute modified or
+ ; unmodified copies is granted, provided this copyright and disclaimer
+ ; are included unchanged.
+
+-----------------------------------------------------------------------------------------------
+6. PypeIt
+-----------------------------------------------------------------------------------------------
+Used as a library (a dependency, not included): https://github.com/pypeit/PypeIt, BSD-3-Clause.
+
+-----------------------------------------------------------------------------------------------
+7. Data files (src/firehose_pyro/data/; MANIFEST.json gives the source file of each)
+-----------------------------------------------------------------------------------------------
+* telluric/lvega5.fits, lvega99.fits, atrans.fits, xputs.fits: Spextool (section 1).
+* telluric/HI.dat: H I vacuum wavelengths from P. van Hoof's Atomic Line List
+  (https://www.pa.uky.edu/~peter/atomic/).
+* telluric/fire_xtellcor_helpfile.txt: FIREHOSE's edit of the Spextool xtellcor help text.
+* arcs/eso_thar_FIRE.lst: ThAr lines from the ESO ThAr atlas (as distributed with XIDL).
+* arcs/FIRE_OH_R6000.lst: OH sky lines (as distributed with XIDL and FIREHOSE).
+* calib/, arcs/*_guess_*.fits, catalog/, gui/: FIREHOSE originals.
