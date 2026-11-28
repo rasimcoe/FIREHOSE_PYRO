@@ -172,7 +172,16 @@ def test_default_fixes_extraction_bugs():
     for q in (9, 15):
         s = _order_stats(res, idl, q)
         print("fixed vs IDL", 31 - q, s)
-        assert abs(s["ratio"]) < 0.05
+        # PUNCHLIST 60 (e): fixed = IDL x rows-per-bin, a smooth ramp along the order (0.70-0.97 here:
+        # the 12.5 km/s output bins are narrower than a detector row on average)
+        a, b = res.objstr["FX"][q], idl["FX"][q]
+        g = (res.objstr["VAR"][q] > 0) & (idl["VAR"][q] > 0) & (b != 0)
+        i = np.flatnonzero(g)
+        r = a[g] / b[g]
+        ramp = np.polyval(np.polyfit(i, r, 2), i)
+        print("  ramp", ramp.min(), ramp.max(), "scatter", np.median(np.abs(r / ramp - 1)))
+        assert 0.5 < ramp.min() and ramp.max() < 1.3 and ramp.max() / ramp.min() > 1.15
+        assert np.median(np.abs(r / ramp - 1)) < 0.05
 
 
 @needs_bundle

@@ -104,6 +104,26 @@ def test_x_extobjopt_recovers_flux():
     np.testing.assert_allclose(np.median(spec.fx[good]), 500.0, rtol=0.02)
 
 
+def test_x_extobjopt_per_bin_matches_count_conserving_rebin():
+    """per_bin (PUNCHLIST 60): optimal flux in the boxcar's units (counts per output bin)."""
+    trace, prof, obj, wv, sky = _synthetic_order()
+    var = (obj + sky + 25).astype(np.float32)
+    # dispersion varying along the order: 1.0 -> 1.6 A/row
+    y = np.arange(obj.shape[0], dtype=float)
+    wv = np.tile((12000.0 + y + 0.001 * y ** 2)[:, None], (1, obj.shape[1]))
+    kw = dict(crval1=np.log10(12010.0), npix=500)
+    row = ex.x_extobjopt(obj, wv, var, np.full_like(obj, sky), prof, **kw)
+    pb = ex.x_extobjopt(obj, wv, var, np.full_like(obj, sky), prof, per_bin=True, **kw)
+    box, _ = ex.x_rebin2dspec(wv, obj, pb.wv)
+    inner = (row.fx != 0) & (pb.fx != 0) & (box > 0)
+    inner[np.flatnonzero(inner)[[0, 1, -2, -1]]] = False       # partially covered end bins
+    assert inner.sum() > 100
+    np.testing.assert_allclose(pb.fx[inner], box[inner], rtol=0.01)
+    jac = pb.fx[inner] / row.fx[inner]
+    assert jac.max() / jac.min() > 1.3                           # the ramp the fix removes
+    np.testing.assert_allclose(pb.var[inner], row.var[inner] * jac ** 2, rtol=1e-4)
+
+
 def test_long_extract_optimal_matches_truth():
     trace, prof, obj, wv, sky = _synthetic_order()
     ivar = np.ones_like(obj)

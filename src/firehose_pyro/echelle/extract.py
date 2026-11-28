@@ -25,7 +25,7 @@ of the *last* order only, see below).
 
 Deviations: IDL bugs fixed by default (owner decision 2026-11-27, PUNCHLIST 28).
 ``fix_idl_bugs=False`` (``PipelinePrefs.idl2019()``, ``--idl2019``, golden tests)
-reproduces all four:
+reproduces all five:
 
 * (a) ``objstr[sci1].FWHM = box_rad/2*2.35`` (the "BOX_RAD set" branch, which
   always runs because ``box_rad`` defaults to 14) uses the stale index ``sci1``
@@ -47,6 +47,12 @@ reproduces all four:
   so the mask lands on unrelated pixels in the first fit of each round). Fixed:
   the mask is taken at the same (good, sorted) pixels as the data
   (:func:`firehose_pyro.echelle.localsky.long_skyoptimal` ``fix_inmask``).
+* (e) xidl ``x_extobjopt`` returns flux per detector row (the rows-per-bin
+  factor cancels in its rebinned numerator/denominator), while ``f_extobjbox``
+  (tellurics) returns flux per output bin, so telluric-corrected science spectra
+  carry ``rows per bin`` (+-19% along each order: the sawtooth at the order
+  junctions, PUNCHLIST 60). Fixed: the optimal spectrum is put in the boxcar's
+  units (:func:`x_extobjopt` ``per_bin``).
 
 IDL behaviour kept on purpose (see the stage report / punch list):
 
@@ -266,8 +272,34 @@ class Spec1D:
         return self.wv.size
 
 
+def _rows_per_bin(wv, profile, newwv) -> np.ndarray:
+    """Detector rows per output bin, ``dlambda_bin / |dlambda/drow|``, at each output wavelength.
+
+    The row wavelength is the profile-weighted mean of ``wv`` on each row (the wavelength at the
+    object trace), smoothed with a quartic in row number; ``dlambda_bin`` is the width of the
+    log-lambda output bin.  Bins outside the order's wavelength range get 0.
+    """
+    w = np.asarray(wv, dtype=np.float64)
+    p = np.where(w > 0, np.asarray(profile, dtype=np.float64), 0.0)
+    ps = p.sum(axis=1)
+    rows = np.flatnonzero(ps > 0)
+    out = np.zeros(newwv.size)
+    if rows.size < 10:
+        return out
+    lam = (p[rows] * w[rows]).sum(axis=1) / ps[rows]
+    fit = np.polynomial.Polynomial.fit(rows, lam, min(4, rows.size - 1))
+    lam_fit = fit(rows)
+    disp = np.abs(fit.deriv()(rows))
+    s = np.argsort(lam_fit)
+    lam_fit, disp = lam_fit[s], disp[s]
+    inside = (newwv >= lam_fit[0]) & (newwv <= lam_fit[-1])
+    out[inside] = np.gradient(newwv)[inside] / np.interp(newwv[inside], lam_fit, disp)
+    return out
+
+
 def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, npix: int = NPIX,
-                readno: float = 5.0, rejsig: float = 7.0, prof_lim: float | None = 0.4, var_sky=None) -> Spec1D:
+                readno: float = 5.0, rejsig: float = 7.0, prof_lim: float | None = 0.4, var_sky=None,
+                per_bin: bool = False) -> Spec1D:
     """Port of xidl ``Spec/Extraction/x_extobjopt.pro`` with ``PROFILE=`` given, ``/REBINC``, ``REDBLUE=0``.
 
     All arrays are ``(nspec, nspat)`` (IDL ``[nspec, nspat]``, transposed order cut-outs).
@@ -276,6 +308,14 @@ def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, 
     profile is unmasked are zeroed.
     ``var_sky`` (not in xidl; nod orders, :mod:`firehose_pyro.echelle.nod`): use this instead of
     ``sky`` in the variance model (``rn**2 + P f + var_sky``); ``sky`` is then only the reported sky.
+
+    ``per_bin`` (not in xidl; ``fix_idl_bugs``, PUNCHLIST 60): xidl rebins the optimal numerator
+    and denominator separately and divides, so the rows-per-bin factor cancels and the result is
+    flux per *detector row*, while the boxcar (:func:`f_extobjbox`, tellurics) rebins summed counts,
+    i.e. flux per *output bin*.  The ratio (rows per bin, :func:`_rows_per_bin`) varies by about
+    +-19% along each FIRE order, so science / telluric is tilted within every order (the sawtooth at
+    the order junctions).  True: ``fx`` and ``sky`` are multiplied by the rows per bin and
+    ``var``/``novar`` by its square, putting the optimal spectrum in the boxcar's units.
     """
     fx = np.asarray(fx, dtype=F32)
     var = np.asarray(var, dtype=F32)
@@ -334,6 +374,14 @@ def x_extobjopt(fx, wv, var, sky, profile, crval1: float, cdelt: float = CDELT, 
         out["var"][gd] = rb["v_num"][gd] / rb["v_den"][gd]
         out["novar"][gd] = rb["v_num"][gd] * rb["nov_num"][gd] / rb["nov_den"][gd] ** 2
         out["sky"][gd] = rb["v_num"][gd] * rb["s_num"][gd] / rb["nov_den"][gd] ** 2
+    if per_bin:
+        jac = _rows_per_bin(wv, P, newwv)
+        out["fx"] *= jac
+        out["sky"] *= jac
+        out["var"] *= jac ** 2
+        out["novar"] *= jac ** 2
+        out["fx"][jac <= 0] = 0.0
+        out["var"][jac <= 0] = 0.0
     return Spec1D(newwv, out["fx"], out["var"], out["novar"], out["sky"], np.zeros(2, F32), 0.0)
 
 
@@ -710,7 +758,7 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     (0 = order 31; for testing; the S/N pre-pass still uses all orders).
     ``profile_input``: IDL ``PROFILE_INPUT`` (the ``PROF_IMG`` of an interactive
     ``fire_findobj`` profile fit), passed to ``fire_localskysub``.
-    ``fix_idl_bugs`` (default True): the four extraction bugs of the module docstring are fixed;
+    ``fix_idl_bugs`` (default True): the five extraction bugs of the module docstring are fixed;
     False reproduces IDL. Inputs are not modified.
     ``plot(event, payload)``: optional live-plot hook (the IDL plot windows; PUNCHLIST F1).
     Events: ``'profile'`` per order in the S/N pre-pass (``order``, ``fwhm_arcsec``, ``xx``, ``yy``,
@@ -921,10 +969,11 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
                     prof_img = pstruct.profile.copy()
                 if isnod:                            # sky_A reported; both frames' sky in the variance
                     spec = x_extobjopt(timg - tsky, tarc, tvar, (nod.report_sky * tmf)[:, sl], tprof, crval[qq],
-                                       readno=rdnoise, prof_lim=prof_lim, var_sky=(nod.var_sky * tmf)[:, sl])
+                                       readno=rdnoise, prof_lim=prof_lim, var_sky=(nod.var_sky * tmf)[:, sl],
+                                       per_bin=fix_idl_bugs)
                 else:
                     spec = x_extobjopt(timg - tsky, tarc, tvar, tsky, tprof, crval[qq], readno=rdnoise,
-                                       prof_lim=prof_lim)
+                                       prof_lim=prof_lim, per_bin=fix_idl_bugs)
                 if plot is not None:
                     pts = _object_profile_points(sciimg, skyimage, pstruct.profile, tmf, trc, sl)
                     if pts is not None:
