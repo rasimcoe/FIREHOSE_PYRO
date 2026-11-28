@@ -165,7 +165,8 @@ def fire_slitmask(image: np.ndarray, ivar: np.ndarray, minslit: float | None = 5
     return tset, slits2mask(tset)
 
 
-def trace_slit(flatfile: str | os.PathLike, outfile: str | os.PathLike | None = None, **kw) -> tuple[SlitSet, np.ndarray]:
+def trace_slit(flatfile: str | os.PathLike, outfile: str | os.PathLike | None = None,
+               **kw) -> tuple[SlitSet, np.ndarray]:
     """GUI "Trace Slit": ``fire_proc(/maskbadpix)`` the flat, reorient, :func:`fire_slitmask`, write
     ``Flat/Slit_####.fits`` (ext 0 slit mask, ext 1 the two-row trace-set table, as ``mwrfits``)."""
     fr = proc(str(flatfile), maskbadpix=True)

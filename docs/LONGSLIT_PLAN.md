@@ -197,10 +197,38 @@ rows above if their results agree with IDL, but the project rule is to match IDL
 * **Wavelengths from the arc lamps** (as IDL); add a check against OH sky lines in the science
   frames for consistency and time-dependent offsets (flexure).
 
+## Status and findings (2026-11-28)
+
+* **Stage 1 (slit tracing) done:** `longslit/slits.py`. Test night: one slit, left edge x ≈ 955,
+  right edge x ≈ 1196 (241 px), nearly straight; the 1.7 V and 2.1 V flats agree to ~1 px.
+  LD images are the raw frame layout (IDL `reverse(transpose(.))` undoes `fire_proc`'s rotation).
+  IDL's `cmask EQ 0` test is applied with a tolerance (the sharpness kernel sums to 0 only up to
+  rounding; an exact test zeroes the whole image).
+* **Stage 2 (arc solution) done:** `longslit/wavecal.py`, archived arc converted to
+  `data/longslit/near_fed6.fits`. Arcs 0015/0022/0027: shift +41 px and stretch 0.992 relative to the
+  archive (cross-correlation 0.41–0.43, below IDL's 0.6 "good" threshold; IDL then uses the best
+  correlation, as here), 34–36 lines, rms 2.5–3.1 Å, the three arcs agree to a few Å over most of the
+  detector. Wavelength runs from ~8000 Å at row 0 to ~27000 Å at row 2047 (**blue at low rows**);
+  the lines cover rows 122–1955 (8265–24365 Å), so the solution is extrapolated outside that.
+  Tilt ≈ 10 px across the slit, traced on 22–25 lines. Line FWHM ≈ 7.5–8 px.
+* **Finding: IDL LD wavelengths are always interactive.** `fire_waveimg_ld` hard-codes
+  `/ARC_INTER`, so every IDL solution went through `x_identify` (the "Arc interaction" preference is
+  never passed). The port fits the reidentified lines automatically (same seed, archived fit
+  settings); an interactive Qt tool is still to do.
+* **Finding: the IDL flat blend puts the "blue" flat at the red end.** `fire_superflat_ld` weights the
+  blue flat to rows above `splitrow` (1150 ≈ 12,400 Å), but rows above 1150 are the red half. So either
+  users enter the flats the other way round, or the blend is reversed. To settle with the owner before
+  stage 3 (with `splitrow` 1150 the 2.1 V/1.7 V choice decides which lamp covers J vs H+K).
+* The default line list of `fire_wstruct_ld` (`NeNeAr_fire.lst`) is not in the legacy repo; the
+  GUI always passes `NeAr_fire2.lst`, and in any case `fire_reidentify` replaces the list with the
+  archived lines (`restore`).
+
 ## 8. Open questions for the owner
 
 1. **IDL reduction of the test night** (asked of the user): needed for golden tests.
-2. **`splitrow = 1150`:** still the right blue/red transition row? (Check with the wavelength solution.)
+2. **Flat blend direction and `splitrow = 1150`:** IDL applies the "blue" flat above row 1150, which
+   is the red half (see Status). Which lamp (2.1 V or 1.7 V) should cover the blue (low) rows, and is
+   1150 (≈ 12,400 Å) the right transition?
 3. **Fluxing/co-adding:** `fire_sensfunc_ld`, `fire_fluxcal_ld`, `fire_coadd_ld` exist but were never
    wired. Include them with the telluric step, or later?
 4. **Nodded pairs:** keep the manual "Sky" field as in IDL (the GUI stays as it was); automatic A/B

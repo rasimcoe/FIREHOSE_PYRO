@@ -19,9 +19,9 @@ def _flat(ny=2048, nx=400, left0=120.0, right0=330.0, tilt=3e-4):
 def test_traces_synthetic_slit_edges():
     img, left, right = _flat()
     tset, mask = fire_slitmask(img, np.ones_like(img))
-    l, r = tset
-    assert l.ntrace == 1
-    xl, xr = l.eval()[0], r.eval()[0]
+    lft, rgt = tset
+    assert lft.ntrace == 1
+    xl, xr = lft.eval()[0], rgt.eval()[0]
     rows = slice(100, 1950)
     assert np.max(np.abs(xl[rows] - left[rows])) < 0.6
     assert np.max(np.abs(xr[rows] - right[rows])) < 0.6
