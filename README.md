@@ -85,6 +85,7 @@ set the port options, which are also in Preferences ▸ Advanced.
 
 ```sh
 cd /path/to/redux && firehose-ld          # or: firehose-ld --raw RAWDIR --redux REDUXDIR
+# (python -m firehose_pyro.gui.ld_window ... also works)
 ```
 
 opens the port of the IDL `firehose_ld` window (Trace Slit, Solve Arc, Make Flat, Find Object,
