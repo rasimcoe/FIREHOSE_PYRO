@@ -39,6 +39,7 @@ from collections.abc import Sequence
 
 import numpy as np
 from astropy.io import fits
+from scipy.signal import fftconvolve
 
 from firehose_pyro.echelle import _extract_numerics as xn
 from firehose_pyro.echelle._idl_numerics import djs_avsigclip, djs_median
@@ -167,8 +168,10 @@ def flatfield_specillum(x, y, image, invvar, slitwidth: float, npoly: int = 7, s
         if sig_res > 0:
             xk = np.arange(2 * nhalf + 1) - nhalf
             kern = np.exp(-0.5 * (xk / sig_res) ** 2) / (np.sqrt(2 * np.pi) * sig_res)
-            idx = np.clip(np.arange(nmed)[:, None] + np.arange(kern.size)[None, :] - kern.size // 2, 0, nmed - 1)
-            normimg = (normimg[idx] * kern[None, :]).sum(axis=1)
+            # IDL convol(/edge_truncate): edge-padded correlation (kern is symmetric)
+            h = kern.size // 2
+            padded = np.pad(normimg, (h, kern.size - 1 - h), mode="edge")
+            normimg = fftconvolve(padded, kern[::-1], mode="valid")
         yf = y[ys[ifit]]
         st2 = (yf > 0.1) & (yf < 0.9)
         normimg = normimg / float(np.mean(normimg[st2]))

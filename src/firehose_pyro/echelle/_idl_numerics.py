@@ -404,6 +404,30 @@ def djs_avsigclip(array: np.ndarray, axis: int, sigrej: float = 3.0, maxiter: in
         im = None if inmask is None else np.moveaxis(np.asarray(inmask, dtype=bool), axis, 0)
         return _avsigclip_mask(a, sigrej, maxiter, im)
     a = np.moveaxis(np.asarray(array, dtype=F32), axis, -1)
+    sig = F32(sigrej)
+
+    def mean_disp(good):
+        cnt = good.sum(axis=-1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = (np.where(good, a, F32(0)).sum(axis=-1, dtype=F32) / cnt.astype(F32)).astype(F32)
+            d = np.where(good, a - m[..., None], F32(0))
+            disp = np.sqrt(np.add.reduce(d * d, axis=-1, dtype=F32) / (cnt - 1).astype(F32)).astype(F32)
+        return m, np.where(cnt > 1, disp, F32(0)), cnt
+
+    # vectorised over pixels (same float32 steps as the per-pixel loop, :func:`_avsigclip_loop`; sums may
+    # differ in the last bit because of the summation order)
+    mval, mdisp, _ = mean_disp(np.ones(a.shape, dtype=bool))
+    for _ in range(maxiter):
+        good = (a > (mval - sig * mdisp)[..., None]) & (a < (mval + sig * mdisp)[..., None])
+        m, d, cnt = mean_disp(good)
+        upd = cnt > 0                       # an empty set stops that pixel (and stays empty: mval is unchanged)
+        mval, mdisp = np.where(upd, m, mval), np.where(upd, d, mdisp)
+    return mval.astype(F32)
+
+
+def _avsigclip_loop(array: np.ndarray, axis: int, sigrej: float = 3.0, maxiter: int = 10) -> np.ndarray:
+    """Per-pixel reference of the unmasked :func:`djs_avsigclip` (used by the tests)."""
+    a = np.moveaxis(np.asarray(array, dtype=F32), axis, -1)
     out = np.empty(a.shape[:-1], dtype=F32)
     for idx in np.ndindex(out.shape):
         v = a[idx]

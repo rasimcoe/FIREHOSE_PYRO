@@ -149,7 +149,7 @@ and a comparison with PypeIt.
 | 4 | Object finding + global sky | traces < 0.1 px / residuals in sky-subtracted frames | low | 1 h |
 | 5 | Local sky + extraction | extracted flux within 1% / A vs B consistency, S/N vs noise model, PypeIt extraction | medium | 2 h |
 | 6 | Telluric correction (new for LD) | the echelle xtellcor port on a single order; compare with Spextool run by hand | medium (resolution kernel at R≈300) | 2–3 h |
-| 7 | GUI | click-through on the test night | low | 2 h |
+| 7 | GUI (**done**) | click-through on the test night | low | 2 h |
 | 8 | Combine / flux (optional) | coadd of the 6 science frames | low | 1 h |
 
 Total owner time ≈ 12–15 h, in line with the plan's 10–20 h.
@@ -234,7 +234,7 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   default: (a) only the first flat of each lamp was used (the combine tested an undefined variable);
   (g) `long_flatfield_specillum` multiplied the spectral model in input order by arrays in
   wavelength-sorted order. No illumination correction is applied on this night (slit profile flat
-  to < 3%). Runtime ≈ 5 min (sigma-clipped combine of 14 frames).
+  to < 3%). Runtime 3.4 s (was ≈ 5 min before the 2026-11-28 vectorisation).
 * **Stage 4 (object finding + global sky) done:** `longslit/findobj.py` (`fire_findobj_ld`) and
   `longslit/crreject.py` (idlutils `psf_reject_cr`); `long_objfind` and `long_skysub` are the echelle
   ports. Test night, 0016–0021: the object is found in every frame at slit fraction 0.346 (A, x ≈ 1039)
@@ -285,6 +285,22 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   now one small matrix product per breakpoint interval and LAPACK `pbtrf`/`pbtrs` (same sums, different
   order of addition; regression test against the old loops). LD extraction 120 s → 10 s per frame;
   echelle golden extraction/sky tests unchanged.
+* **GUI done:** `gui/ld_window.py` (`firehose-ld [--raw DIR] [--redux DIR] [--display ds9|none]`), with
+  the IDL layout: the seven file fields with Browse, the buttons Trace Slit / Solve Arc / Make Flat /
+  Find Object / Extract, File ▸ Quit, Options ▸ Preferences (the IDL rows plus an "Advanced" box: fix IDL
+  bugs, flat wavelength cut, wavelength order and extrapolation, telluric FWHM and v sin i), Help ▸ About and
+  Help with Sections. Additions: a "Post-processing" box with Combine (choose `Final/F_*` files) and
+  Telluric (standard + object spectra, B/V filled from the catalog by the header `OBJECT`), a log console,
+  and a status bar with Cancel; steps run on a worker thread. Interactive hooks: "User Reidentify" opens the
+  arc line-ID window; "User Inspect" shows the pixel flat in ds9 (0.9–1.1); "Inspect Results" shows the
+  sky-subtracted frame with the trace; Extract opens the spectrum viewer. The science is in the headless
+  driver `longslit/pipeline.py` (one function per button, IDL file names). Not yet: "User Specify" /
+  "User Initial Guess" (ds9 clicks; they fall back to "Inspect Results") and the two boxcar styles.
+  Click-through of the whole test night with the window (offscreen): products identical to the scripted run.
+* **Speed (2026-11-28):** Make Flat 333 s → 3.4 s, bit-identical pixel flat: `djs_avsigclip` (unmasked,
+  shared with echelle tilts/object finding) is vectorised over pixels (same float32 steps; the per-pixel
+  loop is kept as a test reference), and the Gaussian smoothing in `long_flatfield_specillum` is an
+  edge-padded FFT convolution instead of an `nmed × nkernel` index matrix.
 * The default line list of `fire_wstruct_ld` (`NeNeAr_fire.lst`) is not in the legacy repo; the
   GUI always passes `NeAr_fire2.lst`, and in any case `fire_reidentify` replaces the list with the
   archived lines (`restore`).
