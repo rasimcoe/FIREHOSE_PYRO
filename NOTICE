@@ -15,10 +15,9 @@ xfindshift, vegacorr and their callees). The data files telluric/lvega5.fits, te
 (Kurucz model of Vega), telluric/atrans.fits (atmospheric transmission) and telluric/xputs.fits were
 converted from Spextool's data directory.
 
-The IDL Spextool carries no explicit license. PERMISSION FROM THE AUTHORS IS PENDING
-(docs/PUNCHLIST.md item 58); this section will record their terms.
-
-The Spextool authors ask users to cite:
+The IDL Spextool carries no explicit license. The authors' only requirement for this translation
+and the data files is that their papers be cited (confirmed with the authors by R. Simcoe,
+2026-11-28):
   Cushing, M. C., Vacca, W. D., & Rayner, J. T. 2004, PASP, 116, 362
   Vacca, W. D., Cushing, M. C., & Rayner, J. T. 2003, PASP, 115, 389
 
@@ -31,7 +30,7 @@ only; no pySpextool code is included.
 Translations of bspline_iterfit and related B-spline routines, trace_crude, trace_fweight,
 trace_gweight, djs_iterstat, djs_median, djs_avsigclip and djs_reject (src/firehose_pyro/echelle/,
 src/firehose_pyro/combine/). idlutils (https://github.com/sdss/idlutils) carries no explicit
-license for these routines. PERMISSION IS PENDING (docs/PUNCHLIST.md item 58).
+license and places no requirement on reuse; credited here.
 
 -----------------------------------------------------------------------------------------------
 3. XIDL (J. X. Prochaska et al.)

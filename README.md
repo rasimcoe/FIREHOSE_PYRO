@@ -121,12 +121,11 @@ print(result.summary())
 
 BSD 3-Clause (see `LICENSE`). FIREHOSE_PYRO translates routines from Spextool, XIDL, SDSS
 idlutils, the IDL Astronomy User's Library and Craig Markwardt's MPFIT; their credits, licenses
-and the provenance of the bundled data files are in [`NOTICE`](NOTICE). Permission for the
-Spextool and idlutils translations is being requested (`docs/PUNCHLIST.md` 58).
+and the provenance of the bundled data files are in [`NOTICE`](NOTICE).
 
 ## Citing
 
 If you use FIREHOSE_PYRO, please cite the FIRE instrument paper (Simcoe et al. 2013, PASP, 125,
-270) and PypeIt (Prochaska et al. 2020, JOSS, 5, 2308). If you use the telluric correction, the
-Spextool authors ask that you cite Vacca, Cushing & Rayner 2003 (PASP, 115, 389) and Cushing,
+270) and PypeIt (Prochaska et al. 2020, JOSS, 5, 2308). The telluric correction is a translation
+of Spextool; its authors ask that you cite Vacca, Cushing & Rayner 2003 (PASP, 115, 389) and Cushing,
 Vacca & Rayner 2004 (PASP, 116, 362).
