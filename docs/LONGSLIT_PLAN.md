@@ -301,6 +301,13 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   shared with echelle tilts/object finding) is vectorised over pixels (same float32 steps; the per-pixel
   loop is kept as a test reference), and the Gaussian smoothing in `long_flatfield_specillum` is an
   edge-padded FFT convolution instead of an `nmed × nkernel` index matrix.
+* **Open (deferred to after user testing, owner 2026-11-28): two-row pattern in H/K.** Error bars match
+  the scatter between same-nod exposures to 10–20%, and J-band S/N (55 vs IDL 31) is real. In H and K a
+  fixed pattern with a period of two detector rows, identical in same-nod exposures, present in the
+  sky-subtracted 2-D frames and not removed by A−B, adds ~15% (H) / ~30% (K) of the object flux per pixel
+  that σ does not include (scripts `noise_check*.py` in the working area). The owner thinks it may be a
+  red herring; the leading candidate for the K-band shape difference is the flat field (1.0 above 2.0 µm
+  here, vs IDL's flat, applied rotated). Documented as a known issue in `docs/LONGSLIT.md`.
 * The default line list of `fire_wstruct_ld` (`NeNeAr_fire.lst`) is not in the legacy repo; the
   GUI always passes `NeAr_fire2.lst`, and in any case `fire_reidentify` replaces the list with the
   archived lines (`restore`).
