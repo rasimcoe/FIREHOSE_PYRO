@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (2026-11-28)
+
+* Fix: "Make Flat Field" failed with `ValueError: invalid literal for int()` when the Order Mask had been
+  traced on several flats (`Orders_0002to0011.fits`). Copying the file to a single-number name was a
+  safe workaround and gives identical results.
+
 ## 1.1.0 (2026-11-28)
 
 **Prism (low-dispersion) mode, beta.** A port of the IDL `firehose_ld` window and its routines

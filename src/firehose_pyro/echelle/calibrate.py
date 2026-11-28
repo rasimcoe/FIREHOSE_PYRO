@@ -115,6 +115,17 @@ def _num(path: str) -> str:
     return os.path.basename(str(path)).split("_")[-1].split(".")[0]
 
 
+def _ostr_file(outdir: Path, traceflat: str, orderfile: Path) -> Path:
+    """``Flat/OStr_fire_*.fits`` beside the Orders file.
+
+    The GUI's "Make Flat Field" passes the Order Mask as ``traceflat``; when the orders were traced on
+    several flats its name holds a range (``Orders_0002to0011.fits``), which is not a frame number.
+    """
+    if "to" in _num(traceflat) or "to" in _num(orderfile):
+        return orderfile.with_name(orderfile.name.replace("Orders_", "OStr_fire_"))
+    return outdir / product_filename(Product.ORDR_STR, [traceflat])
+
+
 def _slit_width(path: str) -> float:
     return float(str(fits.getheader(path).get("SLIT", "0.60")).split("_")[0])
 
@@ -241,7 +252,7 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
     illumflats = _raw(rawdir, illumflats or [])
     res = CalibResult(outdir)
     res.orderfile = Path(orderfile) if orderfile else outdir / product_filename(Product.ORDERS, [traceflat])
-    res.ostrfile = outdir / product_filename(Product.ORDR_STR, [traceflat])
+    res.ostrfile = _ostr_file(outdir, traceflat, res.orderfile)
     if pixflats:
         res.piximgfile = outdir / product_filename(Product.PIXIMG, pixflats)
         res.pixflatfile = outdir / product_filename(Product.PIXFLAT, pixflats)

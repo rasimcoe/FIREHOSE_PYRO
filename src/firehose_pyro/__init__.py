@@ -3,4 +3,4 @@
 A port of the IDL FIREHOSE pipeline (https://github.com/rasimcoe/FIREHOSE)
 built on PypeIt.
 """
-__version__ = "1.1.0"
+__version__ = "1.1.1"
