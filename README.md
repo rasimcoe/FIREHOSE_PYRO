@@ -7,7 +7,7 @@ built on [PypeIt](https://github.com/pypeit/PypeIt):
 - no idlutils/xidl/astrolib,
 - no compiled extensions.
 
-> **Status: echelle release candidate.** The full echelle reduction runs from the GUI or the
+> **Status: v1.0 (echelle).** The full echelle reduction runs from the GUI or the
 > command line: calibrations (orders, slit tilts, flats, wavelength solutions), sky subtraction,
 > object finding, extraction, telluric correction (a port of Spextool's xtellcor and its
 > interactive panels) and combining. Each stage was regression-tested against the IDL products.

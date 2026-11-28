@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0rc1 (unreleased)
+## 1.0.0 (2026-11-28)
 
-First release candidate of the echelle pipeline: a Python/PyQt6 port of IDL FIREHOSE on PypeIt,
+First release of the echelle pipeline: a Python/PyQt6 port of IDL FIREHOSE on PypeIt,
 with no IDL, no IDL-era libraries and no compiled extensions.
 
 **Pipeline.** Calibrations (order tracing, flats, slit tilts, OH/ThAr wavelength solutions), sky
