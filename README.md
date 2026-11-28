@@ -7,27 +7,56 @@ built on [PypeIt](https://github.com/pypeit/PypeIt):
 - no idlutils/xidl/astrolib,
 - no compiled extensions.
 
-> **Status: v0.1 (echelle reduction to extracted spectra).** Calibrations
-> (orders, slit tilts, flats, wavelength solutions), sky subtraction, object
-> finding and extraction of science and telluric frames run headless from the
-> command line and reproduce the IDL products. Telluric correction and combining
-> are next; the GUI (`firehose`) drives everything up to extraction. See
-> [docs/MODERNIZATION_PLAN.md](docs/MODERNIZATION_PLAN.md) for the plan and roadmap.
+> **Status: echelle release candidate.** The full echelle reduction runs from the GUI or the
+> command line: calibrations (orders, slit tilts, flats, wavelength solutions), sky subtraction,
+> object finding, extraction, telluric correction (a port of Spextool's xtellcor and its
+> interactive panels) and combining. Each stage was regression-tested against the IDL products.
+> Known IDL bugs are fixed by default; `--idl2019` reproduces the IDL output, bugs included.
+> **If you are comparing with IDL reductions, read
+> [docs/DIFFERENCES_FROM_IDL.md](docs/DIFFERENCES_FROM_IDL.md)**: corrected fluxes are lower by
+> about 18%, flat within each order, and order 11 is handled differently. Longslit (prism) mode is
+> not ported yet.
 
-## Install (development)
+## Install
+
+Requires Python 3.11–3.14. A fresh virtual environment (or conda environment) is recommended:
 
 ```sh
+python -m venv firehose-env
+source firehose-env/bin/activate
+pip install "firehose-pyro[ray] @ git+https://github.com/rasimcoe/FIREHOSE_PYRO.git"
+firehose --help
+```
+
+`[ray]` adds parallel reduction (optional; drop it for a serial-only install). PypeIt 3.0.x is
+installed as a dependency and pinned (see `src/firehose_pyro/pypeit_adapter.py`).
+
+**ds9 (image display).** The GUI shows frames in [SAOImage ds9](https://sites.google.com/cfa.harvard.edu/saoimageds9)
+through the XPA command-line tools (`xpaset`, `xpaget`, `xpaaccess`), which are not pip-installable.
+Install ds9 separately; depending on how it was installed, the XPA tools may need their own
+install (from the ds9 site, conda-forge `xpa`, or your package manager). Check that `xpaaccess` is
+on your `PATH`. Without them the GUI runs with the display off.
+
+### Development install
+
+```sh
+git clone https://github.com/rasimcoe/FIREHOSE_PYRO.git && cd FIREHOSE_PYRO
 python -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ".[dev,ray]"
 .venv/bin/pytest
 ```
 
-Requires Python 3.11–3.14. PypeIt 3.0.x is pinned; see
-`src/firehose_pyro/pypeit_adapter.py`.
+## Documentation
 
-Image display uses [SAOImage ds9](https://sites.google.com/cfa.harvard.edu/saoimageds9)
-driven through XPA (`xpaset`/`xpaget`/`xpaaccess`). Install ds9 and the XPA
-command-line tools separately; without them the GUI runs with display off.
+| Document | What |
+|---|---|
+| [docs/RUNNING.md](docs/RUNNING.md) | reducing a night from the command line, preferences, parallel runs, outputs |
+| [docs/SLURM.md](docs/SLURM.md) | running on a Slurm cluster |
+| [docs/DIFFERENCES_FROM_IDL.md](docs/DIFFERENCES_FROM_IDL.md) | what changed relative to IDL FIREHOSE, and how to get the IDL behaviour back |
+| [docs/GUI_MAP.md](docs/GUI_MAP.md) | each IDL GUI widget and its Qt counterpart |
+| [CHANGELOG.md](CHANGELOG.md) | release notes |
+| [docs/PUNCHLIST.md](docs/PUNCHLIST.md) | open questions and the evidence behind each change (developer notes) |
+| [docs/MODERNIZATION_PLAN.md](docs/MODERNIZATION_PLAN.md) | the porting plan (developer notes) |
 
 ## Usage
 
@@ -44,8 +73,7 @@ firehose --raw RAWDIR --redux REDUXDIR --struct firestrct.fits --load [--idl2019
 
 (or `python -m firehose_pyro.gui.app ...`). Long steps run in the background, so the window
 stays responsive; a status-bar Cancel button stops a run at the next step. `--idl2019`/`--prefs`
-set the port options that the IDL Preferences dialog lacks. Telluric correction and combining
-are hooked up but report "not available yet" until those stages are ported.
+set the port options, which are also in Preferences ▸ Advanced.
 [docs/GUI_MAP.md](docs/GUI_MAP.md) maps each IDL widget to its Qt version.
 
 ### Command line
@@ -92,4 +120,4 @@ print(result.summary())
 ## License
 
 BSD 3-Clause (see `LICENSE`). The telluric code is a port of Spextool (Cushing, Vacca &
-Rayner); its license terms are to be checked before a public release (`docs/PUNCHLIST.md`).
+Rayner); its license terms are to be checked before a public release (`docs/PUNCHLIST.md` 58).

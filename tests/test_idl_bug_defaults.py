@@ -163,3 +163,9 @@ def test_shift_labels_both_conventions(tmp_path):
 
 def test_objstruct_has_sky_cts():
     assert "SKY_CTS" in objstruct.OBJ_DTYPE.names
+
+
+def test_gain_134_by_default():
+    """PUNCHLIST 1 (owner 2026-11-28): gain 1.34 e-/DN by default; --idl2019 keeps the header's 1.2."""
+    assert PipelinePrefs().fix_gain is True
+    assert PipelinePrefs.idl2019().fix_gain is False

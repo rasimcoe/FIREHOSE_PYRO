@@ -30,7 +30,8 @@ import logging
 import os
 from dataclasses import dataclass
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -40,8 +41,10 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from firehose_pyro.echelle.pipeline import PipelinePrefs, default_nworkers
@@ -93,8 +96,8 @@ ADVANCED = [
      "instead of fitting order 11's own, which comes out too broad on faint objects (PUNCHLIST 59)"),
     ("Heliocentric correction", [("Correct", {"helio_mode": "correct"}), ("IDL (2019)", {"helio_mode": "idl"})],
      "IDL's correction is off by up to 0.12 km/s (PUNCHLIST 27)"),
-    ("Detector gain", [("1.2 (header)", {"fix_gain": False}), ("1.34", {"fix_gain": True})],
-     "Gain in e-/DN (PUNCHLIST 1, open question)"),
+    ("Detector gain", [("1.34 e-/DN", {"fix_gain": True}), ("1.2 (header, IDL)", {"fix_gain": False})],
+     "Gain in e-/DN; FIRE headers say 1.2, the true value is 1.34 (PUNCHLIST 1)"),
 ]
 
 
@@ -173,7 +176,16 @@ class PrefsDialog(QDialog):
         self.owner = owner
         self.setWindowTitle("Extraction Preferences")
         self.setObjectName("prefsbase")
-        top = QVBoxLayout(self)
+        # Sections in a scroll area (PUNCHLIST F7, minimum fix): the dialog fits the screen and
+        # "Exit Prefs" stays visible below the sections.
+        outer = QVBoxLayout(self)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        top = QVBoxLayout(content)
+        top.setContentsMargins(0, 0, 0, 0)
 
         lay = _framed(top, "Slit Tilt Mapping")
         self.wpix = self._row(lay, "User Interaction:   ", WPIX_OPTIONS, "wpixmode", "wpix_help")
@@ -228,11 +240,25 @@ class PrefsDialog(QDialog):
                 lay.addWidget(combo, r, 1)
                 self.advanced[label] = combo
 
+        top.addStretch(1)
+        self.scroll.setWidget(content)
+        outer.addWidget(self.scroll)
         self.exit_btn = QPushButton("Exit Prefs")
         self.exit_btn.setAutoDefault(False)
         self.exit_btn.clicked.connect(self.close)
-        top.addWidget(self.exit_btn)
+        outer.addWidget(self.exit_btn)
         self.help_boxes: list[QMessageBox] = []
+        self._fit_to_screen(content)
+
+    def _fit_to_screen(self, content: QWidget) -> None:
+        """Width of the sections (plus a scroll bar); height = all sections, at most 85% of the
+        available screen height."""
+        hint = content.sizeHint()
+        bar = self.scroll.verticalScrollBar().sizeHint().width()
+        extra = self.exit_btn.sizeHint().height() + 40
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry().height() if screen is not None else 800
+        self.resize(hint.width() + bar + 30, min(hint.height() + extra, int(0.85 * avail)))
 
     def _row(self, lay: QGridLayout, label: str, options: list[str], attr: str, help_key: str | None = None):
         r = lay.rowCount()

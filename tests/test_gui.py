@@ -287,6 +287,18 @@ def test_prefs_advanced_section_edits_base_prefs(app):
     d.close()
 
 
+def test_prefs_dialog_fits_screen(app):
+    """PUNCHLIST F7 (minimum fix): sections scroll, the dialog is at most 85% of the screen height,
+    and the Exit button is outside the scroll area (always visible)."""
+    from types import SimpleNamespace
+    d = PrefsDialog(GuiPrefs(), owner=SimpleNamespace(base_prefs=PipelinePrefs()))
+    avail = (d.screen() or app.primaryScreen()).availableGeometry().height()
+    assert d.height() <= int(0.85 * avail)
+    assert d.scroll.widget().isAncestorOf(d.advanced["Order 11 sky"])
+    assert not d.scroll.widget().isAncestorOf(d.exit_btn)
+    d.close()
+
+
 def test_window_prefs_dialog_is_shared(win):
     win.on_fire_pipe_preferences()
     win.prefs_dialog.ext.setCurrentIndex(1)

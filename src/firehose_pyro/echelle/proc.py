@@ -9,8 +9,10 @@ Outputs are float32, like the IDL arrays.
 Known IDL behavior kept (flagged for the owner): ``fire_oscan`` intends to
 replace a header gain of 1.2 with 1.34 ("written incorrectly in some
 headers"), but compares a double to the float32 literal ``1.2``, which is never
-true. Every IDL reduction therefore used the header gain. We reproduce that by
-default; ``fix_gain=True`` applies the intended correction.
+true. Every IDL reduction therefore used the header gain. ``fix_gain=True`` applies
+the intended correction; the owner confirmed the gain is 1.34 (2026-11-28), and the
+pipeline turns it on by default (``PipelinePrefs.fix_gain``; off with ``--idl2019``).
+The function default here stays False so calibration stages match IDL.
 """
 from __future__ import annotations
 

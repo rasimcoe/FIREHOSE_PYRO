@@ -208,7 +208,10 @@ class PipelinePrefs:
       reference source: 0.9).
     * ``last_order_xfrac_offset``: order-11 trace overwrite of the 2019 IDL (None; 2019: 0.05).
     * ``helio_mode``: ``'correct'`` (default) or ``'idl'`` (2019 IDL velocities).
-    * ``fix_gain``: use gain 1.34 instead of the header's 1.2 (False = IDL behaviour).
+    * ``fix_gain``: use gain 1.34 e-/DN where the header says 1.2 (True, default: the owner confirmed
+      1.34, PUNCHLIST 1; False = IDL and 2019, which never applied its own correction). Science,
+      telluric and their arc/sky frames; flats and order tracing keep the header gain (normalised
+      products; their saturation cut stays as in IDL).
     * ``apply_illumflat``: divide science frames (and their arcs, sky and reference-star frames)
       by the illumination flat in ``fire_proc`` (True = source; 2019: False).
     * ``apply_illumflat_telluric``: the same for telluric frames and their arcs (True = source
@@ -257,7 +260,7 @@ class PipelinePrefs:
     tweak_level: float = TWEAK_LEVEL
     last_order_xfrac_offset: float | None = None
     helio_mode: str = "correct"
-    fix_gain: bool = False
+    fix_gain: bool = True               # gain 1.34 e-/DN (owner 2026-11-28, PUNCHLIST 1)
     apply_illumflat: bool = True
     apply_illumflat_telluric: bool = True
     auto_match_skies: bool = False
