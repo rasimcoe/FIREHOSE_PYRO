@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, together with the papers listed in the README (FIRE, PypeIt, and Spextool for the telluric correction)."
+title: "FIREHOSE_PYRO: a Python reduction pipeline for the Magellan/FIRE spectrograph"
+version: 1.0.0rc1
+license: BSD-3-Clause
+repository-code: "https://github.com/rasimcoe/FIREHOSE_PYRO"
+authors:
+  - family-names: Simcoe
+    given-names: Robert A.
+    orcid: "https://orcid.org/0000-0003-3769-9559"
+    affiliation: "Massachusetts Institute of Technology"
+keywords:
+  - astronomy
+  - spectroscopy
+  - near-infrared
+  - echelle
+  - data reduction
+  - Magellan
+  - FIRE

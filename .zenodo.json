@@ -1,0 +1,17 @@
+{
+  "title": "FIREHOSE_PYRO: a Python reduction pipeline for the Magellan/FIRE spectrograph",
+  "upload_type": "software",
+  "description": "Python/PyQt6 port of the IDL FIREHOSE pipeline for the FIRE near-infrared spectrograph on the Magellan Baade telescope, built on PypeIt. Echelle mode: calibrations, sky subtraction, object finding, optimal and boxcar extraction, telluric correction (a translation of Spextool's xtellcor) and combining, with a GUI and a headless command line.",
+  "creators": [
+    {
+      "name": "Simcoe, Robert A.",
+      "affiliation": "Massachusetts Institute of Technology",
+      "orcid": "0000-0003-3769-9559"
+    }
+  ],
+  "license": "BSD-3-Clause",
+  "keywords": ["astronomy", "spectroscopy", "near-infrared", "echelle", "data reduction", "Magellan", "FIRE"],
+  "related_identifiers": [
+    {"identifier": "https://github.com/rasimcoe/FIREHOSE", "relation": "isDerivedFrom", "scheme": "url"}
+  ]
+}
