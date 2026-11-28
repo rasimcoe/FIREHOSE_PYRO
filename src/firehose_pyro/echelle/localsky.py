@@ -307,7 +307,8 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
                      objimage, modelivar, outmask, bsp: float = 0.7, box_rad: float = 14, niter: int = 4,
                      sigrej: float = 10.0, sn_gauss: float = 3.5, skysample: bool = True,
                      profile_input=None, fix_inmask: bool = True, localsky_mode: str = "joint",
-                     sky_npoly: int | None = None, var_sky=None, cut_img=None) -> ProfileStruct:
+                     sky_npoly: int | None = None, var_sky=None, cut_img=None, lowredux: bool = False,
+                     rn: float | None = None) -> ProfileStruct:
     """Port of ``Extract/fire_localskysub.pro`` for one object on one order.
 
     ``obj`` is a dict-like record with ``XPOS``, ``YPOS``, ``FWHM``, ``FWHMFIT``,
@@ -324,6 +325,12 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
     + rn**2`` from the fitted sky (which in a nod order is only the residual of ``A - B``).
     ``cut_img`` (not in IDL; nod orders): image the data-range cuts (``-1000 < img < 5e5``) are
     applied to instead of ``sciimg`` (``A - B`` is legitimately negative on the partner's trace).
+    ``lowredux=True`` (the prism mode, ``LowDispersion/fire_localskysub_ld.pro`` = xidl
+    ``long_localskysub``): sky polynomial order 3/2/1 for > 100 / > 40 / fewer columns,
+    ``long_gprofile`` (``fire_gprofile(lowredux=True)``), and after each profile fit
+    ``MASKWIDTH = 3 median(FWHMFIT) (1 + 0.5 log10(max(sqrt(med_sn2), 1)))``. ``rn``: read noise
+    (e-) of the variance model (prism: ``fire_rdnoiseimg`` = header ``ENOISE``; default the echelle
+    value ``18/sqrt(2)``).
     """
     ny, nx = sciimg.shape
     thisind = thismask.astype(bool)
@@ -342,13 +349,18 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
         mask = thisind & (sciivar > 0) & np.isfinite(sciimg) & (cimg < 5.0e5) & (cimg > -1000.0)
     skymask = mask & ~edgmask.astype(bool)
     nc = maxcol - mincol + 1
-    npoly = (2 if nc > 100 else 1) if sky_npoly is None else int(sky_npoly)
+    if sky_npoly is not None:
+        npoly = int(sky_npoly)
+    elif lowredux:
+        npoly = 3 if nc > 100 else (2 if nc > 40 else 1)
+    else:
+        npoly = 2 if nc > 100 else 1
     obj_profile = np.zeros((ny, nx), dtype=F32)
     ignoreobj = [1 if int(obj["HAND_AP"]) == 1 else 0]
     sigrej_eff = sigrej
     med_sn2 = 0.0
     pstruct = None
-    rn = FIRE_READNOISE
+    rn = FIRE_READNOISE if rn is None else F32(rn)
     maskf = mask.astype(F32)
     box = {}
 
@@ -387,10 +399,13 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
             sl = slice(mincol, maxcol + 1)
             res = fire_gprofile(img_minsky[:, sl], (modelivar * mask)[:, sl], waveimg[:, sl], xpos - F32(mincol),
                                 wave, flux, fluxivar, hwidth=obj["MASKWIDTH"], thisfwhm=obj["FWHM"],
-                                sn_gauss=sn_gauss)
+                                sn_gauss=sn_gauss, lowredux=lowredux)
             obj_profile[:] = 0
             obj_profile[:, sl] = res.profile
             xnew, fwhmfit, med_sn2 = res.xnew, res.fwhmfit, res.med_sn2
+            if lowredux:                       # long_localskysub: mask width follows the measured FWHM and S/N
+                mask_fact = 1.0 + 0.5 * np.log10(max(np.sqrt(max(med_sn2, 0.0)), 1.0))
+                obj["MASKWIDTH"] = 3.0 * float(idl_median(np.asarray(fwhmfit, dtype=F32))) * mask_fact
         obj["XPOS"][:] = (np.asarray(xnew, dtype=np.float64) + mincol).astype(F32)
         obj["FWHMFIT"][:] = np.asarray(fwhmfit, dtype=F32)
         obj["FWHM"] = F32(idl_median(np.asarray(fwhmfit, dtype=F32)))
@@ -411,9 +426,9 @@ def fire_localskysub(sciimg, sciivar, skyimage, piximg, waveimg, ximg, obj, this
         inmask = np.ones((ny, nx), dtype=bool)
         tt = np.arange(ny)
         xp = np.asarray(obj["XPOS"], dtype=F32)
-        aper = np.asarray(obj["APER"], dtype=F32)
+        aper = np.zeros(2, F32) if lowredux else np.asarray(obj["APER"], dtype=F32)   # long_localskysub: no inmask
         delt = -float(aper[0])
-        while delt <= float(aper[1]):
+        while delt <= float(aper[1]) and not lowredux:
             cc = np.clip(np.trunc(xp + F32(delt)).astype(np.int64), 0, nx - 1)
             inmask[tt, cc] = False
             delt += 1.0

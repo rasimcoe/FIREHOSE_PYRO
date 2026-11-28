@@ -172,6 +172,23 @@
       "sha256": "33b0499e695f95f07125f0b7d8e0b3e9b05dd50612819f4c1591d0897dfa07ba",
       "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
       "action": "copied"
+    },
+    "longslit/near_fed6.fits": {
+      "legacy_path": "LowDispersion/near_fed6.sav",
+      "sha256": "d89b9041d9f602711a8e60e97f102848a4715e25339dfb6ad335d0413f823662",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "extensions": [
+        "ARCHIVE_ARC",
+        "CALIB",
+        "LINES"
+      ],
+      "action": "converted"
+    },
+    "longslit/NeAr_fire2.lst": {
+      "legacy_path": "LowDispersion/NeAr_fire2.lst",
+      "sha256": "edfdb7ca4c8a73e88d1d6fa6179d5d9350f701036650fa9e30f294553820a4b1",
+      "legacy_commit": "650b720e4d6fd6ae4799187adfba42e54c86d837",
+      "action": "copied"
     }
   }
 }

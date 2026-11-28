@@ -9,15 +9,17 @@ built on [PypeIt](https://github.com/pypeit/PypeIt):
 - no idlutils/xidl/astrolib,
 - no compiled extensions.
 
-> **Status: v1.0 (echelle).** The full echelle reduction runs from the GUI or the
+> **Status: v1.1 (echelle; prism in beta).** The full echelle reduction runs from the GUI or the
 > command line: calibrations (orders, slit tilts, flats, wavelength solutions), sky subtraction,
 > object finding, extraction, telluric correction (a port of Spextool's xtellcor and its
 > interactive panels) and combining. Each stage was regression-tested against the IDL products.
 > Known IDL bugs are fixed by default; `--idl2019` reproduces the IDL output, bugs included.
 > **If you are comparing with IDL reductions, read
 > [docs/DIFFERENCES_FROM_IDL.md](docs/DIFFERENCES_FROM_IDL.md)**: corrected fluxes are lower by
-> about 18%, flat within each order, and order 11 is handled differently. Longslit (prism) mode is
-> not ported yet.
+> about 18%, flat within each order, and order 11 is handled differently.
+>
+> **v1.1 adds prism (low-dispersion) mode as a beta**: the `firehose-ld` window, with telluric
+> correction and combining built in. See [docs/LONGSLIT.md](docs/LONGSLIT.md).
 
 ## Install
 
@@ -54,6 +56,7 @@ python -m venv .venv
 |---|---|
 | [docs/RUNNING.md](docs/RUNNING.md) | reducing a night from the command line, preferences, parallel runs, outputs |
 | [docs/SLURM.md](docs/SLURM.md) | running on a Slurm cluster |
+| [docs/LONGSLIT.md](docs/LONGSLIT.md) | prism (low-dispersion) mode: the `firehose-ld` window, changes from IDL, known limitations |
 | [docs/DIFFERENCES_FROM_IDL.md](docs/DIFFERENCES_FROM_IDL.md) | what changed relative to IDL FIREHOSE, and how to get the IDL behaviour back |
 | [docs/GUI_MAP.md](docs/GUI_MAP.md) | each IDL GUI widget and its Qt counterpart |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
@@ -77,6 +80,15 @@ firehose --raw RAWDIR --redux REDUXDIR --struct firestrct.fits --load [--idl2019
 stays responsive; a status-bar Cancel button stops a run at the next step. `--idl2019`/`--prefs`
 set the port options, which are also in Preferences ▸ Advanced.
 [docs/GUI_MAP.md](docs/GUI_MAP.md) maps each IDL widget to its Qt version.
+
+### Prism (low-dispersion) mode
+
+```sh
+cd /path/to/redux && firehose-ld          # or: firehose-ld --raw RAWDIR --redux REDUXDIR
+```
+
+opens the port of the IDL `firehose_ld` window (Trace Slit, Solve Arc, Make Flat, Find Object,
+Extract, plus Combine and Telluric). See [docs/LONGSLIT.md](docs/LONGSLIT.md).
 
 ### Command line
 
@@ -106,6 +118,7 @@ print(result.summary())
 | `src/firehose_pyro/pypeit_adapter.py` | the only module that imports PypeIt |
 | `src/firehose_pyro/data/` | calibration assets converted from the IDL repo (`MANIFEST.json` gives provenance) |
 | `src/firehose_pyro/echelle/` | echelle reduction stages; `pipeline.py` is the driver (`fire_pipe`) |
+| `src/firehose_pyro/longslit/` | prism (low-dispersion) stages; `pipeline.py` has one function per `firehose-ld` button |
 | `src/firehose_pyro/cli.py` | `firehose-run` command-line runner |
 | `src/firehose_pyro/gui/` | `firehose` PyQt6 GUI (the only package that imports Qt); ds9/XPA display layer |
 | `src/firehose_pyro/io/` | firestrct model, catalog reader, header/naming utilities, structure builder, edit scripts |
@@ -130,7 +143,7 @@ and the provenance of the bundled data files are in [`NOTICE`](NOTICE).
 ## Citing
 
 If you use FIREHOSE_PYRO, please cite the software (Simcoe 2026, Zenodo, all versions:
-[doi:10.5281/zenodo.24631607](https://doi.org/10.5281/zenodo.24631607); version 1.0.0: [doi:10.5281/zenodo.24631608](https://doi.org/10.5281/zenodo.24631608); see `CITATION.cff`), the FIRE instrument paper (Simcoe et al. 2013, PASP, 125,
+[doi:10.5281/zenodo.24631607](https://doi.org/10.5281/zenodo.24631607); or the DOI of the version you used, e.g. 1.0.0: [doi:10.5281/zenodo.24631608](https://doi.org/10.5281/zenodo.24631608); see `CITATION.cff`), the FIRE instrument paper (Simcoe et al. 2013, PASP, 125,
 270) and PypeIt (Prochaska et al. 2020, JOSS, 5, 2308). The telluric correction is a translation
 of Spextool; its authors ask that you cite Vacca, Cushing & Rayner 2003 (PASP, 115, 389) and Cushing,
 Vacca & Rayner 2004 (PASP, 116, 362).

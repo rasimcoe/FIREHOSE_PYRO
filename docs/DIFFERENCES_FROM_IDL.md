@@ -113,4 +113,4 @@ Each can be set in Preferences ▸ Advanced; the "2019" value is what `--idl2019
 
 ## Not yet ported
 
-* **Longslit (prism) mode** (`fire_ld_*`): planned for a later release.
+* **Longslit (prism) mode** is ported as a beta in 1.1; its differences from IDL are in [LONGSLIT.md](LONGSLIT.md).

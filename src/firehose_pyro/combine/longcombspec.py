@@ -66,12 +66,57 @@ def _sharpmask(flux, ivar, mask, use_max_mean: bool, ngrow: int):
     return long_grow_mask(sharpchi < thr, ngrow).astype(bool)
 
 
-def fire_long_combspec(influx, inivar, loglam, insky=None, innivar=None, iref: int = 1, sigrej: float = 3.0,
+def _resample(influx, inivar, insky, innivar, loglam, newloglam):
+    """``dims_lam GT 1`` branch of xidl ``long_combspec``: per exposure, the good-pixel mask (finite,
+    ``|f| <= 1e6``, ``0 < ivar < 1e8``, sharpness filter with the *median* threshold) and linear
+    interpolation of flux/ivar/sky/nivar (bad pixels interpolated over first) onto ``newloglam``;
+    pixels outside an exposure's range, or whose interpolated mask is > 0.5 bad, are masked."""
+    nimgs, nspec = influx.shape
+    sclflux, sclivar, sclsky, sclnivar = (np.zeros((nimgs, nspec)) for _ in range(4))
+    sclmask = np.ones((nimgs, nspec))
+    for j in range(nimgs):
+        lam = loglam[j]
+        gdp = lam > 0
+        in_lam = (newloglam >= lam[gdp].min()) & (newloglam <= lam.max())
+        f, iv = influx[j].astype(np.float64), inivar[j]
+        with np.errstate(invalid="ignore"):
+            mask1 = (iv > 0) & (np.abs(f) <= 1e6) & np.isfinite(f) & np.isfinite(iv) & (iv < 1e8)
+        if not mask1.any():
+            raise RuntimeError("long_combspec: error with mask")
+        mask = mask1 & _sharpmask(f, iv, mask1, use_max_mean=False, ngrow=1)
+        x = lam[gdp]
+        o = np.argsort(x, kind="stable")
+        nl = newloglam[in_lam]
+        m_int = np.interp(nl, x[o], mask[gdp][o].astype(float))
+        sm = m_int <= 0.5
+        sclmask[j, in_lam] = sm
+        xs, bad = x[o], ~mask
+
+        def interp(v, xs=xs, bad=bad, gdp=gdp, o=o, nl=nl):
+            return np.interp(nl, xs, djs_maskinterp1(v, bad)[gdp][o])
+        sclivar[j, in_lam] = np.abs(interp(iv) * (~sm))
+        sclmask[j, in_lam] = sm | (sclivar[j, in_lam] == 0.0)
+        good = sclmask[j, in_lam] == 0
+        sclflux[j, in_lam] = interp(f) * good
+        sclsky[j, in_lam] = interp(np.asarray(insky[j], dtype=np.float64)) * good
+        sclnivar[j, in_lam] = interp(np.asarray(innivar[j], dtype=np.float64)) * good
+    return sclflux, sclivar, sclmask, sclsky, sclnivar
+
+
+def fire_long_combspec(influx, inivar, loglam, insky=None, innivar=None, iref: int | None = 1, sigrej: float = 3.0,
                        medscale: bool = True, user_weights=None) -> CombResult:
     """Port of ``Flux/fire_long_combspec.pro`` (``FIRE_LONG_COMBSPEC``), live echelle path.
 
     ``influx``, ``inivar``, ``insky``, ``innivar``: ``[nimgs, nspec]``; ``loglam``: ``[nspec]``
     (log10 wavelength shared by all exposures). ``iref`` must be >= 1 (IDL ``keyword_set(IREF)``).
+
+    Prism mode (xidl ``long_combspec`` as ``fire_coadd_ld`` calls it, :mod:`firehose_pyro.longslit`):
+    ``loglam`` may be ``[nimgs, nspec]`` (every exposure on its own wavelengths; resampled onto
+    exposure ``iref``'s, or exposure 0's when ``iref`` is None), and ``iref=None`` uses the
+    ``djs_avsigclip`` mean of all exposures as the scaling reference (its rejection mask, which
+    IDL's C routine returns, is rebuilt here from the final mean and dispersion). Not ported: the
+    polynomial flux-ratio scaling (no ``/MEDSCALE``) and the cross-correlation shift; the prism
+    combine uses ``/MEDSCALE``-style median scaling and no shift (all frames share one arc).
     """
     influx = np.atleast_2d(np.asarray(influx))
     inivar = np.atleast_2d(np.asarray(inivar, dtype=np.float64))
@@ -79,30 +124,34 @@ def fire_long_combspec(influx, inivar, loglam, insky=None, innivar=None, iref: i
     insky = np.zeros(influx.shape) if insky is None else np.atleast_2d(np.asarray(insky))
     innivar = np.zeros(influx.shape) if innivar is None else np.atleast_2d(np.asarray(innivar, dtype=np.float64))
     loglam = np.asarray(loglam, dtype=np.float64)
-    if loglam.ndim != 1:
-        raise NotImplementedError("fire_long_combspec: 2-D loglam (resampling branch) is not on the live path")
+    two_d = loglam.ndim == 2
+    jref = 0 if iref is None else int(iref)
     if nimgs == 1:
-        return CombResult(loglam.copy(), influx[0].astype(np.float64), inivar[0].copy(), inivar[0] > 0,
+        lam0 = loglam[0] if two_d else loglam
+        return CombResult(lam0.copy(), influx[0].astype(np.float64), inivar[0].copy(), inivar[0] > 0,
                           innivar[0].astype(np.float64), insky[0].astype(np.float64))
-    if not iref:
-        raise NotImplementedError("fire_long_combspec: iref=0 (djs_avsigclip reference) is not on the live path")
-    newloglam = loglam
+    if iref is not None and not iref:
+        raise NotImplementedError("fire_long_combspec: iref=0 means 'unset' in IDL; pass iref=None")
+    newloglam = loglam[jref].copy() if two_d else loglam
     masklam = np.ones(nspec, dtype=bool)
 
-    # ---- per-exposure masks (dims_lam EQ 1 branch)
-    sclflux = influx.astype(np.float64)
-    sclivar = inivar.copy()
-    sclmask = np.zeros((nimgs, nspec))
-    for j in range(nimgs):
-        f, iv = influx[j], inivar[j]
-        with np.errstate(invalid="ignore"):
-            mask1 = (iv > 0) & (np.abs(f) <= 1e6) & np.isfinite(f) & np.isfinite(iv) & (iv < 1e8)
-        if not mask1.any():
-            raise RuntimeError("fire_long_combspec: error with mask")
-        mask = mask1 & _sharpmask(f, iv, mask1, use_max_mean=True, ngrow=1)
-        sclmask[j] = ~mask
-    sclsky = insky.astype(np.float64)
-    sclnivar = innivar.copy()
+    if two_d:                                                  # xidl dims_lam > 1: resample
+        sclflux, sclivar, sclmask, sclsky, sclnivar = _resample(influx, inivar, insky, innivar, loglam, newloglam)
+    else:
+        # ---- per-exposure masks (dims_lam EQ 1 branch)
+        sclflux = influx.astype(np.float64)
+        sclivar = inivar.copy()
+        sclmask = np.zeros((nimgs, nspec))
+        for j in range(nimgs):
+            f, iv = influx[j], inivar[j]
+            with np.errstate(invalid="ignore"):
+                mask1 = (iv > 0) & (np.abs(f) <= 1e6) & np.isfinite(f) & np.isfinite(iv) & (iv < 1e8)
+            if not mask1.any():
+                raise RuntimeError("fire_long_combspec: error with mask")
+            mask = mask1 & _sharpmask(f, iv, mask1, use_max_mean=True, ngrow=1)
+            sclmask[j] = ~mask
+        sclsky = insky.astype(np.float64)
+        sclnivar = innivar.copy()
 
     # ---- (S/N)^2 weights
     bkspace = (10000.0 / 3.0e5) / np.log(10.0)
@@ -110,7 +159,8 @@ def fire_long_combspec(influx, inivar, loglam, insky=None, innivar=None, iref: i
     mean_sn2 = np.zeros(nimgs)
     if user_weights is None:
         for j in range(nimgs):
-            in_lam = np.flatnonzero((newloglam >= loglam.min()) & (newloglam <= loglam.max()))
+            lj = loglam[j][loglam[j] > 0] if two_d else loglam
+            in_lam = np.flatnonzero((newloglam >= lj.min()) & (newloglam <= lj.max()))
             nin = in_lam.size
             sn2 = np.maximum(sclflux[j, in_lam] ** 2 * sclivar[j, in_lam], 0.0)
             nz = (sclivar[j, in_lam] > 0) & (sn2 > 0)
@@ -138,10 +188,24 @@ def fire_long_combspec(influx, inivar, loglam, insky=None, innivar=None, iref: i
         snr_out = np.sqrt(mean_sn2)
         sn2_weights = np.repeat(user_weights[:, None], nspec, axis=1)
 
-    # ---- reference (IREF set)
-    refflux = sclflux[iref].copy()
-    refivar = sclivar[iref].copy()
-    refmask = refivar > 0
+    # ---- reference
+    if iref is not None:                                       # IREF set
+        refflux = sclflux[iref].copy()
+        refivar = sclivar[iref].copy()
+        refmask = refivar > 0
+    else:                                                      # xidl: djs_avsigclip of all exposures
+        from firehose_pyro.echelle._idl_numerics import djs_avsigclip
+        bad_in = sclmask.astype(bool)
+        refflux = np.asarray(djs_avsigclip(sclflux, 0, sigrej=3.0, inmask=bad_in), dtype=np.float64)
+        good = ~bad_in
+        ng = np.maximum(good.sum(axis=0), 1)
+        disp = np.sqrt(np.where(good, (sclflux - refflux) ** 2, 0.0).sum(axis=0) / np.maximum(ng - 1, 1))
+        out1 = bad_in | ((disp > 0) & (np.abs(sclflux - refflux) >= 3.0 * disp))
+        refmask = out1.sum(axis=0) != nimgs
+        sig2 = 1.0 / (sclivar + (sclivar <= 0.0))
+        nused = (~out1).sum(axis=0)
+        newsig2 = (sig2 * (~out1)).sum(axis=0) / (nused ** 2 + (nused == 0))
+        refivar = refmask / (newsig2 + (newsig2 <= 0.0))
     refmask = refmask & _sharpmask(refflux, refivar, refmask, use_max_mean=False, ngrow=3)
     refivar = refivar * refmask
     with np.errstate(invalid="ignore"):
@@ -149,7 +213,8 @@ def fire_long_combspec(influx, inivar, loglam, insky=None, innivar=None, iref: i
     g = idl_subscript(base)
     med_ref = djs_iterstat(refflux[g], invvar=refivar[g], sigrej=3.0)[1]
     g = idl_subscript(base & (refflux > 0.5 * abs(med_ref)))
-    med_ref = djs_iterstat(refflux[g], invvar=refivar[g], sigrej=3.0)[1]
+    # FIRE's copy takes the median again; xidl long_combspec (prism) takes the mean
+    med_ref = djs_iterstat(refflux[g], invvar=refivar[g], sigrej=3.0)[0 if iref is None else 1]
 
     # ---- scaling
     arrflux = np.zeros((nimgs, nspec))

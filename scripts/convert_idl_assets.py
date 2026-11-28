@@ -62,6 +62,10 @@ ASSETS: list[tuple[str, str]] = [
     ("Utils/magcat_template.sav", "catalog/magcat_template.fits"),
     # GUI
     ("Doc/fire_logo.bmp", "gui/fire_logo.bmp"),
+    # Low-dispersion (prism) mode: archived NeNeAr arc for reidentification (fire_wstruct_ld REID_FILE) and
+    # the line list the GUI passes (fire_wstruct_ld's default NeNeAr_fire.lst is not in the repo)
+    ("LowDispersion/near_fed6.sav", "longslit/near_fed6.fits"),
+    ("LowDispersion/NeAr_fire2.lst", "longslit/NeAr_fire2.lst"),
 ]
 
 

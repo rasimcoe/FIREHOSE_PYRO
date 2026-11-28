@@ -470,10 +470,7 @@ def _valu_from_action(action, indx, sset: Bspline, npoly: int):
     gflat = sset.coeff[coeffbk, :npoly].astype(np.float64).ravel()
     i = indx - nord + 1
     bw = npoly * nord
-    yf = np.zeros(action.shape[0])
-    for k in range(bw):
-        yf += action[:, k] * gflat[i * npoly + k]
-    return yf
+    return np.einsum("ij,ij->i", action[:, :bw], gflat[(i * npoly)[:, None] + np.arange(bw)[None, :]])
 
 
 def bspline_valu(x, sset: Bspline, x2=None) -> np.ndarray:
@@ -517,6 +514,64 @@ def _cholesky_solve(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     for j in range(n - 1, -1, -1):
         b[j] = (b[j] - np.sum(a[1:, j] * b[j + 1:j + 1 + kd])) / a[0, j]
     return b
+
+
+def _normal_band(itop: np.ndarray, a1: np.ndarray, a2: np.ndarray, yw: np.ndarray, bw: int, nfull: int):
+    """Banded normal equations of ``bspline_workit``: ``alpha[m, j] = sum a2[:,k] a1[:,k+m]`` over the points
+    with ``itop + k = j``, ``beta[j] = sum a2[:,k] yw`` (lower band storage, ``bw`` rows, ``nfull + bw`` columns).
+
+    Every point touches the ``bw`` consecutive unknowns starting at its ``itop``, so the points are grouped
+    by ``itop`` and each group contributes one small ``bw x bw`` matrix product (instead of ``bw (bw+1)/2``
+    weighted histograms over all points); same sums, different order of addition.
+    """
+    alpha = np.zeros((bw, nfull + bw))
+    beta = np.zeros(nfull + bw)
+    if itop.size == 0:
+        return alpha, beta
+    order = np.argsort(itop, kind="stable")
+    it = itop[order]
+    starts = np.concatenate([[0], np.flatnonzero(np.diff(it)) + 1])
+    ends = np.concatenate([starts[1:], [it.size]])
+    base = it[starts]
+    a1s, a2s, ys = a1[order], a2[order], yw[order]
+    ng = starts.size
+    mats = np.empty((ng, bw, bw))
+    vecs = np.empty((ng, bw))
+    for g in range(ng):
+        s, e = starts[g], ends[g]
+        g2 = a2s[s:e]
+        mats[g] = g2.T @ a1s[s:e]
+        vecs[g] = g2.T @ ys[s:e]
+    cols = base[:, None] + np.arange(bw)[None, :]
+    np.add.at(beta, cols, vecs)
+    for m in range(bw):
+        km = np.arange(bw - m)
+        np.add.at(alpha[m], cols[:, : bw - m], mats[:, km, km + m])
+    return alpha, beta
+
+
+def _band_solve(alpha: np.ndarray, beta: np.ndarray, mininf: float):
+    """``cholesky_band`` + ``cholesky_solve`` of idlutils on the first ``n = ncol - bw`` unknowns, with LAPACK
+    (``pbtrf``/``pbtrs``). Returns the solution (length ``ncol``; the padding is left as is), or
+    ``('fail', errb)`` with IDL's failure positions (non-positive diagonal before factoring, or the first
+    non-finite column of the factor, found with the reference loop)."""
+    from scipy.linalg import LinAlgError, cho_solve_banded, cholesky_banded
+    bw = alpha.shape[0]
+    n = alpha.shape[1] - bw
+    neg = np.flatnonzero(alpha[0, :n] <= mininf)
+    if neg.size:
+        return ("fail", neg)
+    try:
+        cb = cholesky_banded(alpha[:, :n], lower=True, check_finite=False)
+    except (LinAlgError, ValueError):
+        errb = _cholesky_band(alpha.copy(), mininf)
+        return ("fail", errb if errb is not None else np.array([0]))
+    if not np.all(np.isfinite(cb)):
+        errb = _cholesky_band(alpha.copy(), mininf)
+        return ("fail", errb if errb is not None else np.array([0]))
+    out = beta.copy()
+    out[:n] = cho_solve_banded((cb, True), beta[:n], check_finite=False)
+    return out
 
 
 def bspline_maskpoints(sset: Bspline, errb, npoly: int = 1) -> int:
@@ -571,18 +626,12 @@ def bspline_workit(ydata, invvar, action, indx, sset: Bspline, use_sqrt: bool = 
         a1 = action
         yw = ydata
     itop = (indx - nord + 1) * npoly
-    alpha = np.zeros((bw, nfull + bw))
-    beta = np.zeros(nfull + bw)
-    for k in range(bw):
-        beta += np.bincount(itop + k, weights=yw * a2[:, k], minlength=nfull + bw)[:nfull + bw]
-        for m in range(bw - k):
-            alpha[m] += np.bincount(itop + k, weights=a2[:, k] * a1[:, k + m], minlength=nfull + bw)[:nfull + bw]
+    alpha, beta = _normal_band(itop, a1[:, :bw], a2[:, :bw], yw, bw, nfull)
     min_influence = 1.0e-10 * np.sum(invvar) / nfull
-    errb = _cholesky_band(alpha, min_influence)
-    if errb is not None:
+    beta = _band_solve(alpha, beta, min_influence)
+    if isinstance(beta, tuple):                     # Cholesky failed at these (IDL errb) positions
         yfit = _valu_from_action(action, indx, sset, npoly)
-        return bspline_maskpoints(sset, errb, npoly), yfit
-    beta = _cholesky_solve(alpha, beta)
+        return bspline_maskpoints(sset, beta[1], npoly), yfit
     coeff = np.zeros_like(sset.coeff)
     coeff[goodbk, :npoly] = beta[:nfull].reshape(nn, npoly).astype(F32)
     sset.coeff = coeff

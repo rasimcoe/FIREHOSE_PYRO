@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.1.0 (2026-11-28)
+
+**Prism (low-dispersion) mode, beta.** A port of the IDL `firehose_ld` window and its routines
+(slit tracing, arc solution and tilts, blue/red flat, object finding and sky, local sky and optimal
+extraction), plus combining and `fire_xtellcor_ld` telluric correction in the same window. Start it
+with `firehose-ld`; see [docs/LONGSLIT.md](docs/LONGSLIT.md). Checked against one IDL reduction:
+shapes agree within a few per cent at 0.85–1.75 µm. Known issues (details in the guide): K-band
+shape 11–32% below IDL beyond 2.05 µm, and in H and K a fixed two-row detector pattern that is not
+included in the error bars (J-band errors are correct).
+
+* IDL prism bugs fixed by default: the pixel flat was applied rotated by 90°; only the first flat of
+  each lamp was used; telluric-corrected spectra were not divided by the exposure times (too bright by
+  `EXPTIME_sci/EXPTIME_std`); A−B variance without the sky frame; several objects stopped the run.
+* New defaults: pixel flat 1.0 above 2.0 µm; automatic wavelength fit (order 8, quadratic beyond the
+  last arc line), with the interactive line identification (`x_identify` port) as an option.
+
+**Echelle.** No change in the products. Faster: the B-spline least squares used by sky subtraction
+and extraction now use LAPACK band solves (same sums), and the sigma-clipped mean (`djs_avsigclip`) is
+vectorised.
+
 ## 1.0.0 (2026-11-28)
 
 First release of the echelle pipeline: a Python/PyQt6 port of IDL FIREHOSE on PypeIt,

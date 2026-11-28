@@ -79,14 +79,22 @@ def _normalize_rows(profile_model: np.ndarray) -> np.ndarray:
 
 
 def fire_gprofile(image, ivar, waveimg, trace_in, wave, flux, fluxivar, hwidth=None, thisfwhm=4.0,
-                  sn_gauss: float = 3.0, nccd: int = 1) -> ProfileResult:
+                  sn_gauss: float = 3.0, nccd: int = 1, lowredux: bool = False) -> ProfileResult:
     """Port of ``Extract/fire_gprofile.pro`` (no ``PROF_NSIGMA``, no ``/GAUSS``).
 
     ``image``/``ivar``/``waveimg``: sky-subtracted sub-image, its inverse variance
     and wavelengths, numpy ``(nrow, ncol)``. ``trace_in``: object column in the
     sub-image for each row. ``wave``/``flux``/``fluxivar``: 1-D extraction of
     the object (one value per row) used to normalise the image.
+
+    ``lowredux=True``: xidl ``long_gprofile`` instead (the prism mode, :mod:`firehose_pyro.longslit`):
+    FWHM at least 1 px, a Gaussian profile instead of an error when <= 10 points of the 1-D
+    extraction are usable, the normalised image masked where the spline is 0, and "good" profile
+    pixels need ``(S/N)^2 > sn_gauss^2`` (``fire_gprofile``: > 3). The Gaussian-branch normalisation
+    differs too, but rows are normalised to unit sum afterwards in both.
     """
+    if lowredux:
+        thisfwhm = max(float(thisfwhm), 1.0)
     image = np.asarray(image, dtype=F32)
     ivar = np.asarray(ivar, dtype=F32)
     trace_in = np.asarray(trace_in, dtype=F32)
@@ -116,6 +124,13 @@ def fire_gprofile(image, ivar, waveimg, trace_in, wave, flux, fluxivar, hwidth=N
     fluxivar_sm = djs_median_reflect(fluxivar, 5) * (fluxivar > 0)
     indsp = np.flatnonzero((wave > 2900.0) & (wave < 3.0e4) & np.isfinite(flux_sm) & (flux_sm < 5.0e5)
                            & (flux_sm > -1000.0) & (fluxivar_sm > 0.0))
+    if lowredux and indsp.size <= 10:          # long_gprofile: all pixels bad -> med_sn2 = 0 -> Gaussian profile
+        sigma0 = F32(thisfwhm / 2.3548)
+        sx = (np.arange(n_sub, dtype=np.float64)[None, :] - sub_trace.astype(np.float64)[:, None]) / float(sigma0)
+        prof = np.zeros(image.shape)
+        prof[:, min_column:max_column + 1] = np.exp(-0.5 * sx**2) / np.sqrt(2 * np.pi) * (sx**2 < 25.0)
+        return ProfileResult(_normalize_rows(prof.astype(F32)), trace_in.copy(),
+                             np.full(nrow, sigma0 * F32(2.3548), dtype=F32), 0.0, True)
     if indsp.size == 0:
         raise RuntimeError("fire_gprofile: no valid points in the 1-D extraction")
     wsp = wave[indsp]
@@ -168,6 +183,8 @@ def fire_gprofile(image, ivar, waveimg, trace_in, wave, flux, fluxivar, hwidth=N
 
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         norm_obj = (sub_obj / (spline_sub + (spline_sub == 0.0))).astype(F32)
+        if lowredux:
+            norm_obj = (norm_obj * (spline_sub != 0.0)).astype(F32)
         norm_ivar = (sub_ivar * spline_sub**2).astype(F32)
     ivar_mask = ((norm_obj > -0.2) & (norm_obj < 0.7) & (sub_ivar > 0.0) & np.isfinite(norm_obj)
                  & np.isfinite(norm_ivar))
@@ -211,7 +228,7 @@ def fire_gprofile(image, ivar, waveimg, trace_in, wave, flux, fluxivar, hwidth=N
     bkpt = np.concatenate((-rb[::-1], rb))
     bkpt = bkpt[(bkpt >= min_sigma) & (bkpt <= max_sigma)]
 
-    good_pix = (sn2_sub.ravel() > 3.0) & (norm_ivar_f > 0)
+    good_pix = (sn2_sub.ravel() > (sn_gauss**2 if lowredux else 3.0)) & (norm_ivar_f > 0)
     in_pix = (sigma_x >= min_sigma) & (sigma_x <= max_sigma) & (norm_ivar_f > 0)
     inside = np.flatnonzero(good_pix & in_pix) if good_pix.sum() >= 0.2 * in_pix.sum() else np.flatnonzero(in_pix)
     si = inside[np.argsort(sigma_x[inside], kind="stable")]
