@@ -14,8 +14,9 @@ Deviation (documented): in IDL ``fire_waveimg_ld`` always passes ``/ARC_INTER``,
 always comes from the interactive ``x_identify`` tool, seeded with the reidentified lines and the
 archived fit. Here the solution is computed automatically from the same seed: ``x_fitrej`` of the
 reidentified line positions with the archived fit's settings (POLY order 10, 3 iterations, 3 sigma,
-at most 10 rejected), i.e. what ``x_identify``'s fit gives if the user accepts the seed. An
-interactive Qt line-ID tool is planned (``docs/LONGSLIT_PLAN.md``).
+at most 10 rejected), i.e. what ``x_identify``'s fit gives if the user accepts the seed. The
+interactive route is the Qt port of ``x_identify`` (:mod:`firehose_pyro.gui.arc_identify`), passed as
+``fire_wavesolve_ld(identify=...)``.
 
 Simplified (no product depends on it beyond QA and the CR-rejection PSF width): the arc-line FWHM
 (``long_arc_fwhm`` + ``jfh_fit_reject``) is a Gaussian fit to each line within +-10 px and a
@@ -172,6 +173,81 @@ def fire_reidentify(arc_obj: np.ndarray, archive: ArcArchive, mxshift: int = 300
         else:
             out[i] = xn
     return Reident(shift, scale, max_corr, out, archive.wave.copy(), good & (archive.flg_plt == 1))
+
+
+@dataclass
+class LineState:
+    """The line list as ``x_identify`` holds it: every list line, with its marked pixel position.
+
+    ``marked`` is IDL ``flg_plt MOD 2 EQ 1``; ``wave_fit`` the fitted wavelength at ``pix``.
+    """
+    wave: np.ndarray
+    name: np.ndarray
+    qual: np.ndarray
+    pix: np.ndarray
+    marked: np.ndarray
+    wave_fit: np.ndarray
+
+    def copy(self) -> LineState:
+        return LineState(*(np.array(a, copy=True) for a in (self.wave, self.name, self.qual, self.pix, self.marked,
+                                                            self.wave_fit)))
+
+
+def read_linelist(rel: str = "longslit/NeAr_fire2.lst") -> LineState:
+    """``x_identify_PrsList`` (``readcol, FORMAT='D,I,A'``): wavelength, quality flag, name."""
+    wave, qual, name = [], [], []
+    for line in data_path(rel).read_text().splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and not line.lstrip().startswith(("#", ";")):
+            wave.append(float(parts[0]))
+            qual.append(int(float(parts[1])))
+            name.append(parts[2])
+    n = len(wave)
+    return LineState(np.array(wave), np.array(name), np.array(qual, int), np.zeros(n), np.zeros(n, bool), np.zeros(n))
+
+
+def seed_lines(reid: Reident, linelist: LineState | None = None, tol: float = 0.5) -> LineState:
+    """``x_identify, INLIN=lines``: mark the list lines that were reidentified (matched by wavelength)."""
+    st = (read_linelist() if linelist is None else linelist).copy()
+    for i, w in enumerate(st.wave):
+        j = np.flatnonzero(np.abs(reid.wave - w) < tol)
+        if j.size and reid.good[j[0]]:
+            st.pix[i], st.marked[i] = reid.pix[j[0]], True
+    return st
+
+
+def fit_lines(pix: np.ndarray, wave: np.ndarray, fitstr: FitStr):
+    """The fit of ``x_identify``'s ``F`` key (``x1dfit``) with the current function settings: ``x_fitrej``.
+    Returns the ``FitRejResult`` (None if it fails, e.g. fewer points than coefficients)."""
+    return x_fitrej(np.asarray(pix, dtype=np.float64), np.asarray(wave, dtype=np.float64), fitstr.copy())
+
+
+def auto_id_more(arc1d: np.ndarray, st: LineState, fitstr: FitStr, mxoff: float = 3.0, pksig: float = 5.0,
+                 linpix: int = 5) -> LineState:
+    """``x_identify``'s ``L`` key (find more lines given a solution), simplified from ``x_templarc``: every
+    unmarked list line is predicted from the current fit, re-centroided (``x_centspln``, +-``linpix``)
+    and marked if the centroid is within ``mxoff`` px of the prediction and the peak is ``pksig``
+    times the local robust noise above the local median."""
+    out = st.copy()
+    xx = np.arange(arc1d.size, dtype=np.float64)
+    wfit = x_calcfit(xx, fitstr)
+    order = np.argsort(wfit)
+    for i in np.flatnonzero(~out.marked):
+        if not (wfit.min() < out.wave[i] < wfit.max()):
+            continue
+        p = float(np.interp(out.wave[i], wfit[order], xx[order]))
+        lo, hi = int(round(p)) - linpix, int(round(p)) + linpix
+        if lo < 0 or hi > arc1d.size - 1:
+            continue
+        c = idl.x_centspln(xx[lo:hi + 1], arc1d[lo:hi + 1])
+        if c == -1 or abs(c - p) > mxoff:
+            continue
+        w0, w1 = max(int(p) - 40, 0), min(int(p) + 40, arc1d.size)
+        med = np.median(arc1d[w0:w1])
+        noise = 1.4826 * np.median(np.abs(arc1d[w0:w1] - med)) or 1.0
+        if arc1d[int(round(c))] - med > pksig * noise:
+            out.pix[i], out.marked[i] = c, True
+    return out
 
 
 def solve_1d(reid: Reident, archive: ArcArchive):
@@ -332,11 +408,17 @@ class ArcSolution:
     arc1d: np.ndarray
     fwhm: np.ndarray
     fwhm_median: float
+    interactive: bool = False
 
 
 def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str | os.PathLike | None = None,
-                      archive: ArcArchive | None = None) -> ArcSolution:
-    """GUI "Solve Arc": arc -> 1-D solution (automatic, see module docstring) -> tilts -> wavelength image.
+                      archive: ArcArchive | None = None, identify=None) -> ArcSolution:
+    """GUI "Solve Arc": arc -> 1-D solution -> tilts -> wavelength image.
+
+    ``identify`` (optional; the GUI passes the Qt line-ID dialog, IDL ``x_identify``): called as
+    ``identify(arc1d, lines, fitstr, fit)`` with the seeded :class:`LineState`, the archived fit
+    settings and the automatic fit; returns ``(lines, fit)`` (a :class:`LineState` and a
+    ``FitRejResult``) or None to keep the automatic solution. Without it the solution is automatic.
 
     Writes ``Arcs/ArcImg_####.fits``: ext 0 wavelength image (float64), ext 1 ``PIXSET`` (tilt
     coefficients), ext 2 ``FWHMSET`` (median FWHM), ext 3 ``LINES`` (lines used, QA), ext 4 ``FIT``.
@@ -347,6 +429,15 @@ def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str |
     arc1d = arc_spectrum(arcimg, arcivar, slits)
     reid = fire_reidentify(arc1d, archive)
     fit = solve_1d(reid, archive)
+    interactive = False
+    if identify is not None:
+        got = identify(arc1d, seed_lines(reid), archive.calib.copy(), fit)
+        if got is not None:
+            lines, fit = got
+            m = lines.marked
+            reid = Reident(reid.shift, reid.scale, reid.corr, lines.pix[m].copy(), lines.wave[m].copy(),
+                           np.ones(int(m.sum()), dtype=bool))
+            interactive = True
     log.info("fire_wavesolve_ld: %d lines, rms %.2f A, shift %.1f px, scale %.3f", fit.gdpt.size,
              fit.fitstr.rms, reid.shift, reid.scale)
     tset2d = long_wavepix(arcimg, slits, fwhm=3.0, box_radius=WSTRUCT["radius"], pkwdth=WSTRUCT["pkwdth"],
@@ -359,7 +450,7 @@ def fire_wavesolve_ld(arcfile: str | os.PathLike, slits: SlitSet, outfile: str |
     fw = line_fwhm(arc1d, reid.pix[reid.good])
     fwg = fw[fw > 0]
     fwhm_median = float(np.median(fwg)) if fwg.size else 0.0
-    sol = ArcSolution(waveimg, piximg, tset2d, fit, reid, arc1d, fw, fwhm_median)
+    sol = ArcSolution(waveimg, piximg, tset2d, fit, reid, arc1d, fw, fwhm_median, interactive)
     if outfile is not None:
         write_arcimg(outfile, sol, fr.hdr)
     return sol
@@ -374,7 +465,7 @@ def write_arcimg(path: str | os.PathLike, sol: ArcSolution, header: fits.Header 
     hdr["ARCCORR"] = (sol.reid.corr, "cross-correlation with archived arc")
     hdr["WAVERMS"] = (sol.fit.fitstr.rms, "1-D fit rms (Angstrom)")
     hdr["NLINES"] = (int(sol.fit.gdpt.size), "lines kept in the 1-D fit")
-    hdr["WAVEAUTO"] = (True, "automatic fit (IDL: x_identify)")
+    hdr["WAVEAUTO"] = (not sol.interactive, "T: automatic fit; F: interactive line ID")
     t = sol.tset2d
     pix = fits.BinTableHDU.from_columns([
         fits.Column("COEFF2D", "25E", dim="(5, 5)", array=t.coeff2d.astype(np.float32)),

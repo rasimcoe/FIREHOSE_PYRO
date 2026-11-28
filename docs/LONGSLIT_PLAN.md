@@ -214,7 +214,14 @@ rows above if their results agree with IDL, but the project rule is to match IDL
 * **Finding: IDL LD wavelengths are always interactive.** `fire_waveimg_ld` hard-codes
   `/ARC_INTER`, so every IDL solution went through `x_identify` (the "Arc interaction" preference is
   never passed). The port fits the reidentified lines automatically (same seed, archived fit
-  settings); an interactive Qt tool is still to do.
+  settings) by default. **Interactive tool done (owner request 2026-11-28):** `gui/arc_identify.py`,
+  a Qt port of `x_identify` with the same case-sensitive keys (m/M mark, d/D delete, F fit, L auto-ID
+  more, f flip, l/r/b/t limits, s region, z zoom, [ ] pan, W reset, q done), the `x1dfit` fit as a
+  residual panel (click a point to reject/restore it), and function/order/rejection fields; plugged
+  in with `fire_wavesolve_ld(identify=identify_callback())`. Not ported: IDL's `A` key (template
+  auto-ID from a typed dispersion) and the template "shift/stretch" match controls. It will be
+  reached from "Solve Arc" when the LD window is built (Preferences ▸ Arc interaction ▸ "User
+  Reidentify", which IDL never wired).
 * **Finding: the IDL flat blend puts the "blue" flat at the red end.** `fire_superflat_ld` weights the
   blue flat to rows above `splitrow` (1150 ≈ 12,400 Å), but rows above 1150 are the red half. So either
   users enter the flats the other way round, or the blend is reversed. To settle with the owner before
