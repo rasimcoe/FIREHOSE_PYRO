@@ -249,7 +249,24 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   faint-sky excess implies an effective read noise of ~14 e⁻ vs the 8 e⁻ that `fire_oscan`'s SUTR
   formula gives (NRAMP 13); IDL used the same formula. `psf_reject_cr` flags ~21–25k pixels per
   frame with the sky model, half outside the slit and only ~1.6k with A−B: mostly static hot pixels
-  not in the bad-pixel mask, which is the right outcome.
+  not in the bad-pixel mask, which is the right outcome. The FIRE headers carry `ENOISE = 15.00`,
+  which the extraction step (`fire_rdnoiseimg`) uses and which matches the measured ~14 e⁻.
+* **Stage 5 (local sky + extraction) done:** `longslit/extract.py` (`fire_extract_ld`, xidl
+  `long_extract_optimal` with optimal and boxcar parts); the local sky is the echelle
+  `fire_localskysub` with `lowredux=True` (LowRedux `long_localskysub`: sky polynomial order 3/2/1,
+  `long_gprofile`, mask width from the measured FWHM, no aperture mask; read noise = `ENOISE`),
+  `fire_gprofile(lowredux=True)` for `long_gprofile`. Outputs: Final (rewritten), `Object/ObjStr_####`,
+  SpeX-format `Object/Spec_####` (µm, flux, sigma). Test night: 11–14 s per frame; S/N per pixel
+  J ≈ 16–20, H ≈ 8–13, K ≈ 4–8; optimal/boxcar(r = 7 px) = 1.06–1.19; A−B (0016−0017) consistent
+  with the sky-model extraction; frame-to-frame flux ratios 0.88–1.09 (seeing/slit losses). Only the
+  "Optimal Weighting" style is ported (the two boxcar styles use `x_extobjbox`). The profile FWHM
+  after the local-sky iterations (7–9 px) agrees with a direct Gaussian fit to the sky-subtracted
+  object (7.5–8.5 px); `long_objfind`'s first estimate (4.5–5 px) is low, and the extraction refines it.
+* **Speed (shared with echelle):** the B-spline least squares (`bspline_workit`) built its band matrix
+  with `bw(bw+1)/2` weighted histograms over all pixels and solved it with a Python Cholesky loop;
+  now one small matrix product per breakpoint interval and LAPACK `pbtrf`/`pbtrs` (same sums, different
+  order of addition; regression test against the old loops). LD extraction 120 s → 10 s per frame;
+  echelle golden extraction/sky tests unchanged.
 * The default line list of `fire_wstruct_ld` (`NeNeAr_fire.lst`) is not in the legacy repo; the
   GUI always passes `NeAr_fire2.lst`, and in any case `fire_reidentify` replaces the list with the
   archived lines (`restore`).
