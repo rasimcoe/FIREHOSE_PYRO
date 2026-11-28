@@ -1,6 +1,6 @@
 # FIREHOSE_PYRO
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24631608.svg)](https://doi.org/10.5281/zenodo.24631608)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24631607.svg)](https://doi.org/10.5281/zenodo.24631607)
 
 A Python reduction pipeline for the Magellan/FIRE infrared spectrograph. It is
 a port of the IDL [FIREHOSE](https://github.com/rasimcoe/FIREHOSE) pipeline,
@@ -129,8 +129,8 @@ and the provenance of the bundled data files are in [`NOTICE`](NOTICE).
 
 ## Citing
 
-If you use FIREHOSE_PYRO, please cite the software (Simcoe 2026, Zenodo,
-[doi:10.5281/zenodo.24631608](https://doi.org/10.5281/zenodo.24631608); see `CITATION.cff`), the FIRE instrument paper (Simcoe et al. 2013, PASP, 125,
+If you use FIREHOSE_PYRO, please cite the software (Simcoe 2026, Zenodo, all versions:
+[doi:10.5281/zenodo.24631607](https://doi.org/10.5281/zenodo.24631607); version 1.0.0: [doi:10.5281/zenodo.24631608](https://doi.org/10.5281/zenodo.24631608); see `CITATION.cff`), the FIRE instrument paper (Simcoe et al. 2013, PASP, 125,
 270) and PypeIt (Prochaska et al. 2020, JOSS, 5, 2308). The telluric correction is a translation
 of Spextool; its authors ask that you cite Vacca, Cushing & Rayner 2003 (PASP, 115, 389) and Cushing,
 Vacca & Rayner 2004 (PASP, 116, 362).
