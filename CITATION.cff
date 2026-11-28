@@ -3,6 +3,7 @@ message: "If you use this software, please cite it as below, together with the p
 title: "FIREHOSE_PYRO: a Python reduction pipeline for the Magellan/FIRE spectrograph"
 version: 1.0.0
 date-released: "2026-11-28"
+doi: 10.5281/zenodo.24631608
 license: BSD-3-Clause
 repository-code: "https://github.com/rasimcoe/FIREHOSE_PYRO"
 authors:
