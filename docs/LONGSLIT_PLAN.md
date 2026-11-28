@@ -235,6 +235,21 @@ rows above if their results agree with IDL, but the project rule is to match IDL
   (g) `long_flatfield_specillum` multiplied the spectral model in input order by arrays in
   wavelength-sorted order. No illumination correction is applied on this night (slit profile flat
   to < 3%). Runtime ≈ 5 min (sigma-clipped combine of 14 frames).
+* **Stage 4 (object finding + global sky) done:** `longslit/findobj.py` (`fire_findobj_ld`) and
+  `longslit/crreject.py` (idlutils `psf_reject_cr`); `long_objfind` and `long_skysub` are the echelle
+  ports. Test night, 0016–0021: the object is found in every frame at slit fraction 0.346 (A, x ≈ 1039)
+  or 0.670 (B, x ≈ 1117) in the pattern ABBAAB, FWHM 4.5–5.0 px; ~2 s per frame. Fixed IDL bugs:
+  **(h) the pixel flat was applied rotated by 90°** (`fire_superflat_work` writes it in LD orientation,
+  `fire_proc` divides it in its own rotated orientation; no error because both are 2048×2048), so IDL
+  LD reductions were in effect not flat-fielded except for a misregistered square; (c) the A−B
+  variance now includes the sky frame; (e) several objects no longer stop the reduction (brightest
+  kept).
+* **Noise model (owner, later):** A−B residuals away from the traces have scatter 1.54× the noise
+  model at rows 0–500 (sky ~34 e⁻), 1.1× at rows 1000–1500, 1.4× at the bright thermal end. The
+  faint-sky excess implies an effective read noise of ~14 e⁻ vs the 8 e⁻ that `fire_oscan`'s SUTR
+  formula gives (NRAMP 13); IDL used the same formula. `psf_reject_cr` flags ~21–25k pixels per
+  frame with the sky model, half outside the slit and only ~1.6k with A−B: mostly static hot pixels
+  not in the bad-pixel mask, which is the right outcome.
 * The default line list of `fire_wstruct_ld` (`NeNeAr_fire.lst`) is not in the legacy repo; the
   GUI always passes `NeAr_fire2.lst`, and in any case `fire_reidentify` replaces the list with the
   archived lines (`restore`).
