@@ -10,8 +10,8 @@ Fixes from the first external echelle reports.
   3σ from the per-pixel median (with two exposures: a one-pixel feature only one of them shows), and
   averages the rest, with the variance propagated. IDL's combine kept the higher value wherever two
   exposures disagreed (19% of pixels, biased high); the 1.0–1.1 port kept the lower one. `--idl2019`
-  still reproduces IDL. Re-run the telluric step (Telluric tab, clobber) to rebuild existing
-  `Obj_####_####.fits` and `Tel_*` files; extractions are not affected.
+  still reproduces IDL. Re-run the telluric step (Telluric tab, "Reset Telluric Correction") to
+  rebuild existing `Obj_####_####.fits` and `Tel_*` files; extractions are not affected.
 * Fix: an exposure whose wavelength solution had non-finite values (e.g. a weak OH solution on a short
   frame) stopped with `IndexError: index 3001 is out of bounds` in optimal extraction. Such pixels are
   now masked (logged per order) and the exposure is extracted; normal extractions are unchanged.
