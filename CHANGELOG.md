@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+* Fix: telluric spectra combined from several exposures had one-pixel dips that printed into the
+  telluric-corrected science spectra as spikes. The combine (`fire_stdcombine`) now scales each
+  exposure by a constant to the brightest one, measures the noise locally, rejects values more than
+  3σ from the per-pixel median (with two exposures: a one-pixel feature only one of them shows), and
+  averages the rest, with the variance propagated. IDL's combine kept the higher value wherever two
+  exposures disagreed (19% of pixels, biased high); the 1.0–1.1 port kept the lower one. `--idl2019`
+  still reproduces IDL. Re-run the telluric step (Telluric tab, clobber) to rebuild existing
+  `Obj_####_####.fits` and `Tel_*` files; extractions are not affected.
+
 ## 1.1.1 (2026-11-28)
 
 * Fix: "Make Flat Field" failed with `ValueError: invalid literal for int()` when the Order Mask had been

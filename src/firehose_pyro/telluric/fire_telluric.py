@@ -20,25 +20,32 @@ In both cases the science ``Obj_####.fits`` gets ``FLUX``/``SIG``/``NOSIG`` (and
 multiplied by the correction). IDL rewrites the file in place; here everything goes to
 ``outdir``.
 
-IDL quirk in ``fire_stdcombine`` (reproduced; see :func:`fire_stdcombine`): the combined
-structure is a copy of the *last* exposure (its WAVE and VAR, not rescaled).
+IDL quirk in ``fire_stdcombine`` (reproduced with ``fix_mask=False``; see :func:`fire_stdcombine`):
+the combined structure is a copy of the *last* exposure (its WAVE and VAR, not rescaled).
 
 Deviations: IDL bugs fixed by default (owner decision 2026-11-27);
 ``fire_telluric(fix_idl_bugs=False)`` (the GUI with ``--idl2019``) reproduces them all:
 
-* (PUNCHLIST 47) the mask passed to ``djs_avsigclip`` in ``fire_stdcombine`` uses 1 = good while
-  ``djs_avsigclip``'s ``inmask`` means 1 = bad (``fix_mask``);
+* (PUNCHLIST 47) ``fire_stdcombine``'s outlier rejection is replaced by a symmetric one
+  (owner design 2026-12-01): each exposure is scaled by a constant to the brightest, and values
+  more than ``sigrej`` local-noise units from the per-pixel median are dropped
+  (:func:`_stdcombine_robust`). IDL passes its 1 = good mask where ``djs_avsigclip`` expects
+  1 = bad, so it keeps the *higher* value at every flagged pixel (positive spikes); simply
+  inverting the mask (the first fix, v1.0-1.1) drops the higher value instead and printed
+  one-pixel dips into telluric-corrected spectra (``fix_mask``);
 * (48, 49b, 49c, 52) the xtellcor fixes listed in :mod:`firehose_pyro.telluric.xtellcor`.
 """
 from __future__ import annotations
 
 import logging
 import re
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import median_filter
 
 from firehose_pyro.echelle import objstruct
 from firehose_pyro.echelle._idl_numerics import bspline_iterfit, bspline_valu, djs_avsigclip, djs_iterstat, idl_smooth
@@ -62,26 +69,40 @@ def _frame_numbers(path: str) -> list[str]:
 
 
 def fire_stdcombine(objfiles, sigrej: float = 3.0, outfil: str | Path | None = None, outdir: str | Path = "Object",
-                    fix_mask: bool = True) -> tuple[Path, np.ndarray]:
-    """Port of ``fire_stdcombine``: combine several exposures of one A0 V star.
+                    fix_mask: bool = True, window: int = 51) -> tuple[Path, np.ndarray]:
+    """Port of ``Flux/fire_stdcombine.pro`` (``fire_stdcombine``): combine several exposures of one A0 V star.
 
-    Each later exposure is divided by a B-spline (30 breakpoints, all orders together) fit to
+    Default (``fix_mask=True``, PUNCHLIST 47): :func:`_stdcombine_robust` -- constant scaling to the
+    brightest exposure, rejection beyond ``sigrej`` times the local noise (``window`` pixels) from the
+    per-pixel median, mean of the rest, variance propagated; the output carries the brightest
+    exposure's rows and header. ``fix_mask=False`` reproduces IDL, described below.
+
+    IDL: each later exposure is divided by a B-spline (30 breakpoints, all orders together) fit to
     its flux ratio to the first; per order, pixels deviating by more than ``sigrej`` sigma
     (after removing a 21-pixel running mean of the difference) are flagged and the stack is
     averaged with ``djs_avsigclip``. Output: ``Obj_<n1>_<n2>.fits`` with the first file's header.
 
     IDL quirks: the output rows are the *last* exposure's (WAVE, VAR... of that file);
     ``mask`` (1 = good) is passed as ``inmask`` (1 = bad), so un-flagged pixels are all
-    "masked" (plain mean) and flagged pixels keep only the flagged values. ``fix_mask=True``
-    (default, PUNCHLIST 47) inverts the mask (the evident intent); False reproduces IDL.
-    Empty ``where`` results flag pixel 0 (IDL clips
-    the ``-1`` subscript).
+    "masked" (plain mean) and flagged pixels keep only the flagged values, i.e. the higher of the
+    pair. Empty ``where`` results flag pixel 0 (IDL clips the ``-1`` subscript).
     Returns ``(path, combined_structure)``.
     """
     objfiles = [str(f) for f in objfiles]
     nfiles = len(objfiles)
     if nfiles == 1:
         return Path(objfiles[0]), objstruct.read(objfiles[0])[0]
+    if outfil is None:
+        nums = [Path(f).stem.split("_")[-1] for f in objfiles]
+        outfil = Path(outdir) / ("Obj_" + "_".join(nums) + ".fits")
+    if fix_mask:
+        objs, hdrs = zip(*(objstruct.read(f) for f in objfiles), strict=True)
+        combined, iref, info = _stdcombine_robust(list(objs), sigrej=sigrej, window=window)
+        log.info("fire_stdcombine: scaled to %s (factors %s); rejected %d of %d values",
+                 Path(objfiles[iref]).name, ", ".join(f"{s:.3f}" for s in info["scale"]),
+                 info["nrej"], info["nval"])
+        objstruct.write(outfil, combined, hdrs[iref])
+        return Path(outfil), combined
     stack = []
     master_hdr = None
     ref = None
@@ -122,13 +143,156 @@ def fire_stdcombine(objfiles, sigrej: float = 3.0, outfil: str | Path | None = N
                 lo = np.flatnonzero(diff < -sigrej * sig)
                 mask[ifil, hi if hi.size else [0]] = 0
                 mask[0, lo if lo.size else [0]] = 0
-        bad = mask == 0 if fix_mask else mask != 0         # IDL: inmask=mask with 1 = good
+        bad = mask != 0                                    # IDL: inmask=mask with 1 = good
         combined["FX"][iord] = djs_avsigclip(fxarr, axis=0, inmask=bad)
-    if outfil is None:
-        nums = [Path(f).stem.split("_")[-1] for f in objfiles]
-        outfil = Path(outdir) / ("Obj_" + "_".join(nums) + ".fits")
     objstruct.write(outfil, combined, master_hdr)
     return Path(outfil), combined
+
+
+def _running_robust_sigma(absz: np.ndarray, window: int) -> np.ndarray:
+    """Local noise scale: 1.4826 x the median of ``|z|`` over ``window`` pixels, pooled over the rows.
+
+    ``absz`` is ``(nrow, npix)`` (e.g. one row per pair of exposures) with NaN where a value is missing.
+    Pixels with too few values in their window fall back to the order's median; the result is >= 1e-6.
+    """
+    nexp, npix = absz.shape
+    half = window // 2
+    pad = np.pad(absz, ((0, 0), (half, half)), constant_values=np.nan)
+    win = np.lib.stride_tricks.sliding_window_view(pad, window, axis=1)      # (nexp, npix, window)
+    pooled = np.moveaxis(win, 0, 1).reshape(npix, nexp * window)
+    count = np.sum(np.isfinite(pooled), axis=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(pooled, axis=1)
+        glob = np.nanmedian(absz)
+    if not np.isfinite(glob):
+        glob = 1.0 / 1.4826
+    med = np.where((count >= 10) & np.isfinite(med), med, glob)
+    return np.maximum(1.4826 * med, 1e-6)
+
+
+def _stdcombine_robust(objs: list, sigrej: float = 3.0, window: int = 51, minsn: float = 10.0):
+    """Symmetric combination of telluric exposures (PUNCHLIST 47; owner design 2026-12-01).
+
+    1. **Scale**: one constant per exposure, the median of ``FX_ref / FX_i`` over pixels with
+       S/N > ``minsn`` in both, where ``ref`` is the exposure with the highest median flux
+       (seeing and slit losses); ``FX`` is multiplied by it and ``VAR``/``NOVAR`` by its square.
+    2. **Reject**, per order and pixel, from the scaled values:
+
+       The noise is measured locally: the robust scatter (:func:`_running_robust_sigma`, ``window``
+       pixels) of the pairwise differences ``|FX_i - FX_j| / sqrt(VAR_i + VAR_j)``, i.e. the
+       ratio of the actual to the formal noise (1 when ``VAR`` is right). Pairwise differences
+       are unbiased for any number of exposures; residuals from a 3-4 value median are not
+       (they understate the noise and over-reject).
+
+       * 3 or more exposures: values with ``|FX_i - median| / sqrt(VAR_i)`` above ``sigrej``
+         times the local scale are dropped. If every value at a pixel is dropped, the one
+         closest to the median is kept.
+       * 2 exposures: the pair is flagged when its difference exceeds ``sigrej`` local-noise
+         units; the exposure that departs more from its own neighbours (5-pixel running median,
+         in units of its sigma) is dropped, but only if it departs by more than ``sigrej``
+         local-noise units and the other one by less, or by less than a third as much (a
+         one-pixel feature in one exposure only). Otherwise the two are averaged: where both
+         depart (an absorption line whose depth changed between the exposures) dropping the
+         deeper one would fill in the lines, and where neither does the choice would be
+         arbitrary. With two values nothing can say for sure which is wrong, so a glitch inside
+         a sharp line is averaged (halved), not removed; three or more exposures are needed for
+         a reliable choice there.
+
+    3. **Combine**: plain mean of the survivors (not inverse-variance weighted: the boxcar
+       ``VAR`` contains the counts, which would bias a weighted mean low);
+       ``VAR = sum(VAR_i) / n^2`` (same for ``NOVAR``).
+
+    Pixels where an exposure has ``VAR <= 0`` (or non-finite values) are left out of every step.
+    The output is a copy of the reference exposure's rows with ``FX``/``VAR``/``NOVAR`` replaced.
+    Returns ``(combined, iref, info)`` with ``info = {'scale', 'nrej', 'nval'}``.
+    """
+    n = len(objs)
+    fx = np.stack([np.asarray(o["FX"], dtype=np.float64) for o in objs])        # (n, norder, npix)
+    var = np.stack([np.asarray(o["VAR"], dtype=np.float64) for o in objs])
+    has_novar = "NOVAR" in objs[0].dtype.names
+    novar = np.stack([np.asarray(o["NOVAR"], dtype=np.float64) for o in objs]) if has_novar else None
+    good = np.isfinite(fx) & np.isfinite(var) & (var > 0)
+    allgood = good.all(axis=0)
+
+    level = np.array([np.median(fx[i][allgood]) if allgood.any() else np.median(fx[i][good[i]])
+                      for i in range(n)])
+    iref = int(np.argmax(level))
+    scale = np.ones(n)
+    for i in range(n):
+        if i == iref:
+            continue
+        with np.errstate(all="ignore"):
+            sn = allgood & (fx[i] / np.sqrt(np.where(good[i], var[i], 1)) > minsn) & \
+                (fx[iref] / np.sqrt(np.where(good[iref], var[iref], 1)) > minsn)
+        if sn.sum() >= 100:
+            scale[i] = float(np.median(fx[iref][sn] / fx[i][sn]))
+        elif level[i] > 0:
+            scale[i] = float(level[iref] / level[i])
+    fx = fx * scale[:, None, None]
+    var = var * scale[:, None, None] ** 2
+    if has_novar:
+        novar = novar * scale[:, None, None] ** 2
+    sig = np.sqrt(np.where(good, var, np.nan))
+    fxg = np.where(good, fx, np.nan)
+
+    keep = good.copy()
+    norder = fx.shape[1]
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
+    for q in range(norder):
+        f, s, g = fxg[:, q], sig[:, q], good[:, q]
+        ng = g.sum(axis=0)
+        # local noise calibration: robust scatter of the pairwise differences in units of their formal sigma
+        with np.errstate(all="ignore"):
+            zpair = np.stack([np.abs(f[i] - f[j]) / np.sqrt(s[i] ** 2 + s[j] ** 2) for i, j in pairs])
+        loc = _running_robust_sigma(zpair, window)
+        if n == 2:
+            both = g.all(axis=0)
+            flag = both & (zpair[0] > sigrej * loc)
+            if flag.any():
+                dev = np.zeros((2, f.shape[1]))
+                for i in range(2):
+                    fi = np.where(g[i], f[i], 0.0)
+                    nb = median_filter(fi, 5, mode="nearest")
+                    with np.errstate(all="ignore"):
+                        dev[i] = np.abs(fi - nb) / s[i]
+                worse = np.where(dev[0] >= dev[1], 0, 1)
+                worse_dev = np.maximum(dev[0], dev[1])
+                other_dev = np.where(worse == 0, dev[1], dev[0])
+                # only a feature that one exposure alone shows is a glitch; where both depart from their
+                # neighbours (an absorption line whose depth differs between the exposures), or neither
+                # does (a broader difference), average them
+                flag &= (worse_dev > sigrej * loc) & ((other_dev < sigrej * loc) | (worse_dev > 3 * other_dev))
+                for i in range(2):
+                    keep[i, q] &= ~(flag & (worse == i))
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                med = np.nanmedian(f, axis=0)
+            with np.errstate(all="ignore"):
+                z = (f - med[None, :]) / s
+                rej = g & (np.abs(z) > sigrej * loc[None, :])
+            keep[:, q] &= ~rej
+            none = (ng > 0) & ~keep[:, q].any(axis=0)
+            if none.any():                           # everything rejected: fall back to the median
+                closest = np.nanargmin(np.where(g[:, none], np.abs(f[:, none] - med[none]), np.inf), axis=0)
+                keep[closest, q, np.flatnonzero(none)] = True
+
+    nk = keep.sum(axis=0)
+    with np.errstate(all="ignore"):
+        cfx = np.where(nk > 0, np.sum(np.where(keep, fx, 0.0), axis=0) / nk, 0.0)
+        cvar = np.where(nk > 0, np.sum(np.where(keep, var, 0.0), axis=0) / nk ** 2, 0.0)
+        cnov = np.where(nk > 0, np.sum(np.where(keep, novar, 0.0), axis=0) / nk ** 2, 0.0) if has_novar else None
+    combined = objs[iref].copy()
+    combined["FX"] = cfx.astype(combined["FX"].dtype)
+    combined["VAR"] = cvar.astype(combined["VAR"].dtype)
+    if has_novar:
+        combined["NOVAR"] = cnov.astype(combined["NOVAR"].dtype)
+    wdiff = max(float(np.max(np.abs(np.asarray(o["WAVE"], dtype=np.float64) - combined["WAVE"]))) for o in objs)
+    if wdiff > 1e-3:
+        log.warning("fire_stdcombine: exposures are on different wavelength grids (max %.3g A); "
+                    "combining pixel by pixel on the reference grid", wdiff)
+    return combined, iref, dict(scale=scale, nrej=int(good.sum() - keep[good].sum()), nval=int(good.sum()))
 
 
 @dataclass

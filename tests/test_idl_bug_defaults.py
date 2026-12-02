@@ -110,14 +110,17 @@ def test_stdcombine_mask(monkeypatch):
         o = np.zeros(2, dtype=[("FX", "f4", npix), ("WAVE", "f8", npix), ("VAR", "f4", npix)])
         o["WAVE"] = 10000.0 + np.arange(npix)[None, :] + 1000.0 * np.arange(2)[:, None]
         o["FX"] = 100.0 + rng.normal(0, 1, (2, npix))
+        o["VAR"] = 1.0
         if k == 1:
             o["FX"][0, 300] += 1000.0                      # outlier in the second exposure
+            o["FX"][0, 400] -= 30.0                        # negative glitch in the second exposure
         recs[f"f{k}"] = o
     monkeypatch.setattr(FT, "objstruct", SimpleNamespace(read=lambda f: (recs[f], fits.Header()),
                                                          write=lambda *a, **k: None))
     _, fixed = FT.fire_stdcombine(["f0", "f1", "f2"], outfil="x")
     _, idl = FT.fire_stdcombine(["f0", "f1", "f2"], outfil="x", fix_mask=False)
     assert abs(fixed["FX"][0, 300] - 100.0) < 5           # outlier rejected
+    assert abs(fixed["FX"][0, 400] - 100.0) < 5           # negative glitch rejected too
     assert idl["FX"][0, 300] > 500                         # IDL: only the flagged value kept
 
 

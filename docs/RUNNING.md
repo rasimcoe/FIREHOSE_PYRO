@@ -121,7 +121,7 @@ the sky model in every order (no nod subtraction, `nod_orders = ()`) and every o
 By default (owner decision 2026-11-27) the known IDL bugs are fixed: slit tilts (full 4×3 surface,
 PUNCHLIST 9, 10), the order-11 template shift in the arc fit (19), the sky breakpoint-spacing creep (24)
 and four extraction bugs (28). In the GUI the same switch (`--idl2019` or `fix_idl_bugs` in `--prefs`)
-also controls the telluric step (stdcombine mask 47, Auto-fit windows 48, SKY not re-multiplied and
+also controls the telluric step (exposure combine 47: robust by default, IDL with the switch; Auto-fit windows 48, SKY not re-multiplied and
 `SHIFTnn` labelled by order 49b/c, each order's own line-scale curve 52) and the combine step (overlap
 sigma, 40). `Tel_*_tellspec.fits` files record the `SHIFTnn` convention in `SHIFTLAB`; files without it
 (IDL) are read with the IDL (index) convention.
