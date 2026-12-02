@@ -14,6 +14,10 @@ Deviations from IDL (each also noted at the point in the code):
    signed difference, which always picked the earliest region.
 2. ``build_firestrct`` raises if no flats exist and none were supplied. IDL
    called ``retall``.
+3. ``OH_CAL``: science frames are wavelength-calibrated on their own OH lines from 500 s
+   (:data:`MIN_TIME_FOR_OH`; IDL: 300 s). Shorter frames have too few OH lines for the slit-tilt
+   fit (user report 2026-11-30: 300-307 s frames failed in several orders); owner decision
+   2026-12-01. The pipeline applies the same limit at run time to structs made before.
 """
 from __future__ import annotations
 
@@ -32,7 +36,7 @@ from firehose_pyro.io.naming import fitnum, is_empty, is_fits, names_to_list, ra
 
 log = logging.getLogger(__name__)
 
-MIN_TIME_FOR_OH = 300.0  # s; science frames at least this long are wavelength-calibrated on OH lines
+MIN_TIME_FOR_OH = 500.0  # s; science frames at least this long are wavelength-calibrated on OH lines (IDL: 300)
 
 
 # --------------------------------------------------------------------------- classification

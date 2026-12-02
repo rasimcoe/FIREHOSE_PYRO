@@ -64,6 +64,7 @@ from firehose_pyro.echelle.proc import proc
 from firehose_pyro.echelle.trace import findslits
 from firehose_pyro.echelle.traceset import SlitSet, read_orders, read_orders_pretweak, write_orders
 from firehose_pyro.io.firestrct import FireStruct, read_firestrct
+from firehose_pyro.io.mkstrct import MIN_TIME_FOR_OH
 from firehose_pyro.io.naming import Product, is_empty, list_to_names, names_to_list, product_filename
 
 log = logging.getLogger(__name__)
@@ -134,12 +135,25 @@ def _lamp(path: str) -> str:
     return str(fits.getheader(path).get("LAMP", "")).strip()
 
 
+def use_oh(rec, oh_from_struct: bool = True, min_time_for_oh: float = MIN_TIME_FOR_OH) -> bool:
+    """Whether a science record is wavelength-calibrated on its own OH lines (else its ThAr arc).
+
+    ``OH_CAL = 1`` in the FireStruct, ``oh_from_struct`` (False reproduces the IDL source's ThAr-everywhere
+    hack) and ``EXPTIME >= min_time_for_oh`` (500 s; owner decision 2026-12-01). The run-time limit
+    makes structs written with IDL's 300 s cut (or by v1.0-1.1.2) follow the new one; 0 lets the
+    struct decide alone, as in IDL.
+    """
+    if not oh_from_struct or int(rec.oh_cal) != 1:
+        return False
+    return float(rec.exptime) >= float(min_time_for_oh)
+
+
 def arc_jobs(fs: FireStruct, rawdir: str | os.PathLike, frames: Sequence[str] | None = None,
-             oh_from_struct: bool = True) -> list[ArcJob]:
+             oh_from_struct: bool = True, min_time_for_oh: float = MIN_TIME_FOR_OH) -> list[ArcJob]:
     """The ``fire_arc2`` runs ``fire_pipe`` makes for the science records of ``fs``.
 
     ``frames``: restrict to these science frames (file names or numbers). For each science
-    record in struct order: its own OH solution (``OH_CAL`` and ``oh_from_struct``) or its
+    record in struct order: its own OH solution (:func:`use_oh`) or its
     ThAr arc (``ARCS``, last one) with ``fire_thar_tweak``; then its telluric arc
     (``TARCS[0]``). A product made earlier in the night is not remade (``fire_pipe`` without
     ``/CLOBBER``), so a ThAr arc shared by several science frames is tweaked with the first.
@@ -152,7 +166,7 @@ def arc_jobs(fs: FireStruct, rawdir: str | os.PathLike, frames: Sequence[str] | 
         sci = _raw(rawdir, [rec.fitsfile])[0]
         if want is not None and _num(sci) not in want:
             continue
-        if oh_from_struct and int(rec.oh_cal) == 1:
+        if use_oh(rec, oh_from_struct, min_time_for_oh):
             jobs.setdefault(_num(sci), ArcJob(_num(sci), sci, "OH"))
         else:
             arcs = _raw(rawdir, rec.arcs)
@@ -206,7 +220,8 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
                     archive_shift: int | str = "auto", tweak_level: float = F.TWEAK_LEVEL,
                     oh_from_struct: bool = True, orderfile: str | os.PathLike | None = None,
                     chk: Callable | None = None, flat_chk: Callable | None = None,
-                    fix_idl_bugs: bool = True, row_cuts: str = "auto") -> CalibResult:
+                    fix_idl_bugs: bool = True, row_cuts: str = "auto",
+                    min_time_for_oh: float = MIN_TIME_FOR_OH) -> CalibResult:
     """Calibrate one night from raw frames; products go to ``outdir/Flat`` and ``outdir/Arcs``.
 
     ``row_cuts``: order 29–31 row cuts of the non-FSR order masks (``'auto'`` default,
@@ -227,6 +242,8 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
     steps
         Subset of ``('trace', 'tilts', 'flats', 'arcs')``; skipped steps read their products
         from ``outdir`` (or ``orderfile`` for the Orders file).
+    min_time_for_oh
+        Shortest science exposure calibrated on OH lines (:func:`use_oh`; 500 s, 0 = the struct decides).
     archive_shift, tweak_level, oh_from_struct, fix_idl_bugs
         See the module docstring (defaults ``'auto'``, 0.8, True, True; Jan 2019 IDL: ``'auto'``, 0.8,
         True, False).
@@ -310,6 +327,6 @@ def calibrate_night(firestrct: FireStruct | str | os.PathLike, rawdir: str | os.
     if "arcs" in steps:
         omask_fsr, slits = read_orders(res.orderfile)
         sci = science if science is not None else [r.fitsfile for r in scirecs]
-        for job in arc_jobs(fs, rawdir, sci, oh_from_struct=oh_from_struct):
+        for job in arc_jobs(fs, rawdir, sci, oh_from_struct=oh_from_struct, min_time_for_oh=min_time_for_oh):
             res.arcs[job.name] = run_arc(job, slits, omask_fsr, outdir, chk=chk, fix_idl_bugs=fix_idl_bugs)
     return res

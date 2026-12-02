@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 (2026-12-01)
+
+Fixes from the first external echelle reports.
 
 * Fix: telluric spectra combined from several exposures had one-pixel dips that printed into the
   telluric-corrected science spectra as spikes. The combine (`fire_stdcombine`) now scales each
@@ -10,6 +12,15 @@
   exposures disagreed (19% of pixels, biased high); the 1.0–1.1 port kept the lower one. `--idl2019`
   still reproduces IDL. Re-run the telluric step (Telluric tab, clobber) to rebuild existing
   `Obj_####_####.fits` and `Tel_*` files; extractions are not affected.
+* Fix: an exposure whose wavelength solution had non-finite values (e.g. a weak OH solution on a short
+  frame) stopped with `IndexError: index 3001 is out of bounds` in optimal extraction. Such pixels are
+  now masked (logged per order) and the exposure is extracted; normal extractions are unchanged.
+* Change: science frames shorter than 500 s (was 300 s, as in IDL) are now wavelength-calibrated on
+  their ThAr arc instead of their own OH sky lines, which are too faint for the slit-tilt fit
+  (`long_wpix2image: coefficient numbers make no sense for slit N`). This also applies to existing
+  `firestrct.fits` files. `min_time_for_oh` in `--prefs` changes the limit (0 = the struct decides);
+  `--idl2019` keeps IDL's choice. Extraction Preferences ▸ Advanced ▸ Arc calibration ▸ "ThAr
+  everywhere" still forces ThAr for all frames.
 
 ## 1.1.1 (2026-11-28)
 

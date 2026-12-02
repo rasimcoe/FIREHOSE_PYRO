@@ -37,6 +37,37 @@ def test_rebin_conserves_flux():
     np.testing.assert_allclose(nwvar[2:-2], 4.5, rtol=1e-6)
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_rebin_ignores_nonfinite_wavelengths(bad):
+    """User report (v1.1.1, fire_2098): NaN wavelengths from a weak OH solution made x_rebin2dspec index one
+    past the last output bin (IndexError: index 3001 ... size 3001). Non-finite pixels are now dropped."""
+    nspec, nspat = 200, 3
+    wv = np.tile((10000.0 + 2.0 * np.arange(nspec))[:, None], (1, nspat))
+    fx = np.ones((nspec, nspat), np.float32)
+    new = 10000.0 + 3.0 * np.arange(120) + 6
+    ref, _ = ex.x_rebin2dspec(wv, fx, new)
+    wv[100, 1] = bad
+    wv[-1, 2] = bad                          # last row: its upper edge is extrapolated from a non-finite value
+    nwfx, nwvar = ex.x_rebin2dspec(wv, fx, new)
+    assert np.all(np.isfinite(nwfx)) and np.all(np.isfinite(nwvar))
+    changed = np.flatnonzero(np.abs(nwfx - ref) > 1e-6)
+    assert changed.size <= 4                 # only the bins those pixels (and their neighbours' edges) fed
+    assert np.all(nwfx <= ref + 1e-6)
+
+
+def test_rows_per_bin_ignores_nonfinite():
+    nspec, nspat = 200, 5
+    wv = np.tile((10000.0 + 2.0 * np.arange(nspec))[:, None], (1, nspat))
+    prof = np.tile(np.array([0.1, 0.2, 0.4, 0.2, 0.1]), (nspec, 1))
+    new = 10000.0 + 3.0 * np.arange(120) + 6
+    ref = ex._rows_per_bin(wv, prof, new)
+    wv[50, 2] = np.inf
+    wv[60, 1] = np.nan
+    out = ex._rows_per_bin(wv, prof, new)
+    assert np.all(np.isfinite(out))
+    np.testing.assert_allclose(out[10:-10], ref[10:-10], rtol=1e-3)
+
+
 def test_djs_reject_groupbadpix():
     y = np.zeros(10)
     model = np.zeros(10)

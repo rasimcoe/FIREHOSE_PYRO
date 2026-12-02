@@ -232,7 +232,10 @@ def x_rebin2dspec(wv, fx, nwwv, gdpix=None, var=None, cr: bool = False, redblue:
     bwv[n] = nw[n - 1] + (nw[n - 1] - nw[n - 2]) / 2.0
     q = gdpix[gdpix >= 0]
     lo, hi = wvlF[q], wvhF[q]
-    ok = ~((hi <= bwv[0]) | (lo >= bwv[n]) | (hi * lo == 0.0))
+    # non-finite edges never pass the C code's range tests usefully: drop them (they would otherwise index
+    # one past the last output bin)
+    ok = np.isfinite(lo) & np.isfinite(hi) & np.isfinite(fxF[q])
+    ok &= ~((hi <= bwv[0]) | (lo >= bwv[n]) | (hi * lo == 0.0))
     q, lo, hi = q[ok], lo[ok], hi[ok]
     i1 = np.where(lo < bwv[0], 0, np.searchsorted(bwv, lo, side="left") - 1)
     i2 = np.where(hi > bwv[n], n - 1, np.searchsorted(bwv, hi, side="left") - 1)
@@ -280,7 +283,9 @@ def _rows_per_bin(wv, profile, newwv) -> np.ndarray:
     log-lambda output bin.  Bins outside the order's wavelength range get 0.
     """
     w = np.asarray(wv, dtype=np.float64)
+    w = np.where(np.isfinite(w), w, 0.0)
     p = np.where(w > 0, np.asarray(profile, dtype=np.float64), 0.0)
+    p = np.where(np.isfinite(p), p, 0.0)
     ps = p.sum(axis=1)
     rows = np.flatnonzero(ps > 0)
     out = np.zeros(newwv.size)
@@ -825,8 +830,19 @@ def fire_echextobj(sciimg, sciivar, scihdr, skyimage, piximg, waveimg, tset_slit
     modelivar = (sciivar * (omask > 0)).astype(F32)
     objimage = np.zeros((ny, nx), dtype=F32)
     prof_img = np.zeros((ny, nx), dtype=F32)
-    if np.median(waveimg[waveimg > 0.0]) <= 10.0:
-        waveimg = np.where(waveimg > 0, 10.0 ** waveimg, waveimg)
+    with np.errstate(invalid="ignore"):
+        if np.median(waveimg[waveimg > 0.0]) <= 10.0:
+            with np.errstate(over="ignore"):
+                waveimg = np.where(waveimg > 0, 10.0 ** waveimg, waveimg)
+    nonfin = ~np.isfinite(waveimg)
+    if nonfin.any():
+        # a failed or wild wavelength solution (NaN, or 10**x overflowing): treat as "no wavelength", which
+        # every step below already masks (waveimg > 0), instead of letting NaN reach x_rebin2dspec
+        per_order = {31 - q: int(np.sum(nonfin & (omask == 31 - q))) for q in range(NORD)}
+        bad = ", ".join(f"{o}: {n}" for o, n in per_order.items() if n)
+        log.warning("fire_echextobj: %d pixels with non-finite wavelengths set to 0 (masked); per order %s",
+                    int(nonfin.sum()), bad or "(none on an order)")
+        waveimg = np.where(nonfin, 0.0, waveimg)
 
     helio = None
     if helio_corr:

@@ -42,8 +42,12 @@ Deviations from the IDL source (all flagged for the owner):
 
 * ``scistruct.OH_cal = 0 ; Temporary hack!`` is NOT applied by default (owner decision
   2026-11-26, PUNCHLIST 18): ``OH_CAL`` comes from the FireStruct (``fire_mkstrct``: OH for science
-  frames >= 300 s, ThAr otherwise), as in the Jan 2019 run. ``oh_from_struct=False`` reproduces the
+  frames >= 300 s in IDL, 500 s here), as in the Jan 2019 run. ``oh_from_struct=False`` reproduces the
   source hack (ThAr everywhere; IDL then also stores ``OH_CAL = 0`` back into the struct).
+* ``prefs.min_time_for_oh`` (500 s, owner decision 2026-12-01, PUNCHLIST 18): science frames shorter
+  than this use their ThAr arc even when the struct says ``OH_CAL = 1`` (structs made with IDL's
+  300 s cut); shorter frames have too few OH lines for the slit tilts. ``0`` (``--idl2019``) lets
+  the struct decide, as in IDL.
 * ``prefs.apply_illumflat`` / ``apply_illumflat_telluric``: the source applies the
   ``ILLUMFLATFILE`` in every ``fire_proc``. In the Jan 2019 ``Final`` files, ext 0 of every
   *science* frame is reproduced bit-exactly only *without* it, and of every *telluric* only
@@ -106,7 +110,7 @@ from firehose_pyro.io.naming import fitnum, is_empty
 
 log = logging.getLogger(__name__)
 
-MIN_TIME_FOR_OH = 307.0          # fire_pipe: minimum exptime (s) for an OH wavelength solution without a warning
+IDL_OH_WARN_TIME = 307.0         # fire_pipe: OH wavelength solutions on shorter exposures get a warning
 PRODUCT_DIRS = ("Flat", "Arcs", "Final", "Object", "FSpec", "Raw")
 NORD = 21
 
@@ -235,7 +239,9 @@ class PipelinePrefs:
       (``{11: 12}``, default; ``{}`` = every order fits its own, IDL and 2019; PUNCHLIST 59:
       ``fire_gprofile``'s order-11 profile is much broader than the data on faint objects).
       Accepts a dict, ``"11:12"`` or ``"none"``.
-    * ``min_time_for_oh``: warn for OH solutions on shorter exposures (307 s).
+    * ``min_time_for_oh``: science frames shorter than this use their ThAr arc even when ``OH_CAL = 1``
+      (500 s, owner decision 2026-12-01; 0 = the struct decides, as in IDL and ``--idl2019``).
+      OH solutions on exposures under 307 s still get IDL's warning.
     * ``raise_errors``: re-raise unexpected exceptions instead of skipping the exposure.
 
     Parallel reduction (PUNCHLIST 38/F2; :mod:`firehose_pyro.echelle.parallel`; products are the
@@ -272,7 +278,7 @@ class PipelinePrefs:
     nod_orders: tuple[int, ...] = (11,)  # orders sky-subtracted with the nod partner (A-B; PUNCHLIST 59)
     nod_resid_npoly: int = 1             # slit-position Legendre order of the A-B residual sky model
     profile_from_order: dict[int, int] = field(default_factory=lambda: {11: 12})   # PUNCHLIST 59
-    min_time_for_oh: float = MIN_TIME_FOR_OH
+    min_time_for_oh: float = C.MIN_TIME_FOR_OH
     raise_errors: bool = False
     parallel: bool = False
     nworkers: int = field(default_factory=default_nworkers)
@@ -281,7 +287,7 @@ class PipelinePrefs:
     IDL2019 = dict(fix_idl_bugs=False, oh_from_struct=True, archive_shift="auto", tweak_level=0.8,
                    last_order_xfrac_offset=0.05, helio_mode="idl", fix_gain=False, apply_illumflat=False,
                    apply_illumflat_telluric=True, honor_use=False, row_cuts="idl", nod_orders=(),
-                   profile_from_order={})
+                   profile_from_order={}, min_time_for_oh=0.0)
 
     def __post_init__(self):
         self.nod_orders = parse_nod_orders(self.nod_orders)
@@ -784,7 +790,12 @@ class FirePipe:
         """``'OH'`` or ``'ThAr'`` (IDL: ``scistruct.OH_cal = 0 ; Temporary hack!`` unless ``oh_from_struct``)."""
         if not self.prefs.oh_from_struct:
             rec.oh_cal = 0
-        return "OH" if int(rec.oh_cal) == 1 else "ThAr"
+        if C.use_oh(rec, self.prefs.oh_from_struct, self.prefs.min_time_for_oh):
+            return "OH"
+        if int(rec.oh_cal) == 1:
+            log.info("fire_pipe: %s: EXPTIME %.0f s < %.0f s, using the ThAr arc instead of OH lines",
+                     str(rec.fitsfile).strip(), float(rec.exptime), self.prefs.min_time_for_oh)
+        return "ThAr"
 
     def reduce_science(self, rec: FireRecord) -> ExposureResult:
         p = self.prefs
@@ -989,8 +1000,8 @@ class FirePipe:
         elif not wcimg.is_file() or p.clobber:
             if oh:
                 exptime = float(rec.get("exptime"))
-                if exptime < p.min_time_for_oh:
-                    self.siren(f"fire_pipe: WARNING: Attempting an OH wavecal for exptime < {p.min_time_for_oh:g} "
+                if exptime < IDL_OH_WARN_TIME:
+                    self.siren(f"fire_pipe: WARNING: Attempting an OH wavecal for exptime < {IDL_OH_WARN_TIME:g} "
                                "sec.  The lines are faint, you should consider ThAr.  Caveat emptor!",
                                logging.WARNING)
                 job = C.ArcJob(frame, wcfile, "OH")
@@ -1383,6 +1394,7 @@ def ensure_calibrations(pipe: FirePipe, indices: Sequence[int], tilt_arc: str | 
                                 illumflats=need.illumflats, steps=("trace", "tilts", "flats"),
                                 archive_shift=pipe.prefs.archive_shift, tweak_level=pipe.prefs.tweak_level,
                                 oh_from_struct=pipe.prefs.oh_from_struct, orderfile=need.orderfile,
+                                min_time_for_oh=pipe.prefs.min_time_for_oh,
                                 row_cuts=pipe.prefs.row_cuts,
                                 fix_idl_bugs=pipe.prefs.fix_idl_bugs)
         for made, want in ((res.pixflatfile, need.pixflatfile), (res.illumflatfile, need.illumflatfile)):

@@ -1,11 +1,13 @@
 """Sequencing of the end-to-end calibration (no data needed)."""
-from firehose_pyro.echelle.calibrate import arc_jobs
+from firehose_pyro.echelle.calibrate import arc_jobs, use_oh
 from firehose_pyro.io.firestrct import FireRecord, FireStruct
 
 
 def _fs():
-    recs = [FireRecord(fitsfile="fire_3023.fits", exptype="SCIENCE", oh_cal=1, arcs="3026", tarcs="3029"),
-            FireRecord(fitsfile="fire_3024.fits", exptype="SCIENCE", oh_cal=1, arcs="3026", tarcs="3029"),
+    recs = [FireRecord(fitsfile="fire_3023.fits", exptype="SCIENCE", oh_cal=1, exptime=1800.0,
+                       arcs="3026", tarcs="3029"),
+            FireRecord(fitsfile="fire_3024.fits", exptype="SCIENCE", oh_cal=1, exptime=1800.0,
+                       arcs="3026", tarcs="3029"),
             FireRecord(fitsfile="fire_3026.fits", exptype="ARC"),
             FireRecord(fitsfile="fire_3027.fits", exptype="TELL", arcs="3029"),
             FireRecord(fitsfile="fire_3030.fits", exptype="SCIENCE", oh_cal=0, arcs="3033", tarcs="3036", use=0)]
@@ -25,6 +27,18 @@ def test_arc_jobs_source_default_forces_thar_with_tweak():
     assert [(j.name, j.lamp) for j in jobs] == [("3026", "ThAr"), ("3029", "ThAr")]
     assert jobs[0].tweak_with == "/raw/fire_3023.fits" and jobs[1].tweak_with is None
     assert [j.name for j in arc_jobs(_fs(), "/raw", frames=["fire_3024.fits"], oh_from_struct=True)] == ["3024", "3029"]
+
+
+def test_short_exposures_use_thar():
+    """Owner decision 2026-12-01: OH lines only from 500 s, also for structs flagged OH_CAL = 1 (IDL cut 300 s)."""
+    fs = _fs()
+    fs[1].exptime = 305.0                       # flagged OH by a 300 s struct, too short for OH
+    jobs = arc_jobs(fs, "/raw", oh_from_struct=True)
+    assert [(j.name, j.lamp) for j in jobs] == [("3023", "OH"), ("3029", "ThAr"), ("3026", "ThAr")]
+    assert use_oh(fs[1], min_time_for_oh=0.0)   # 0: the struct decides (IDL, --idl2019)
+    assert not use_oh(fs[1]) and use_oh(fs[0]) and not use_oh(fs[0], oh_from_struct=False)
+    fs[1].exptime = 500.0
+    assert use_oh(fs[1])
 
 
 def test_rerunning_flats_does_not_tweak_twice(tmp_path, monkeypatch):

@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below, together with the papers listed in the README (FIRE, PypeIt, and Spextool for the telluric correction)."
 title: "FIREHOSE_PYRO: a Python reduction pipeline for the Magellan/FIRE spectrograph"
-version: 1.1.1
-date-released: "2026-11-28"
+version: 1.1.2
+date-released: "2026-12-01"
 doi: 10.5281/zenodo.24631607
 license: BSD-3-Clause
 repository-code: "https://github.com/rasimcoe/FIREHOSE_PYRO"

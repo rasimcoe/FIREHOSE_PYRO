@@ -144,6 +144,16 @@ def test_oh_from_struct(env):
             str(env.red / "Flat/Illumflat_0.60_0003.fits")) in env.calls["proc"]
 
 
+def test_short_oh_frames_use_thar(env):
+    """OH_CAL = 1 from an older struct (300 s cut) but EXPTIME < 500 s: the ThAr arc (owner decision 2026-12-01)."""
+    fs, pipe = _pipe(env, [_sci(30, oh=1, exptime=305.0)], oh_from_struct=True)
+    assert pipe.wavecal_mode(fs[0]) == "ThAr"
+    pipe.run()
+    assert all(lamp == "ThAr" for _, lamp, _ in env.calls["arc"])
+    fs2, idl = _pipe(env, [_sci(31, oh=1, exptime=305.0)], **P.PipelinePrefs.IDL2019)
+    assert idl.wavecal_mode(fs2[0]) == "OH"                 # --idl2019: the struct decides
+
+
 def test_illumflat_pref_and_rerooted_paths(env):
     _, pipe = _pipe(env, [_sci(30)], apply_illumflat=False)
     pipe.run()
